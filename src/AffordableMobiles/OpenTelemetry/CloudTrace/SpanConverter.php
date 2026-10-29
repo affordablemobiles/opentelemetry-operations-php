@@ -84,9 +84,14 @@ class SpanConverter
         }
 
         foreach ($span->getAttributes() as $k => $v) {
-            if ('stackTrace' === $k) {
+            if ('stackTrace' === $k && \is_string($v)) {
                 try {
-                    $spanOptions['stackTrace'] = unserialize($v, ['allowed_classes' => false]);
+                    $frames = unserialize($v, ['allowed_classes' => false]);
+                    if (\is_array($frames) && [] !== $frames) {
+                        foreach (self::extractCodeAttributesFromStackTrace($frames) as $codeKey => $codeValue) {
+                            $spanOptions['attributes'][$codeKey] ??= $codeValue;
+                        }
+                    }
                 } catch (\Throwable $ex) {
                 }
             } else {
@@ -130,6 +135,90 @@ class SpanConverter
         );
 
         return new GoogleSpan($span->getTraceId(), $spanOptions);
+    }
+
+    /**
+     * @param array<int, mixed> $frames
+     *
+     * @return array<string, string>
+     */
+    private static function extractCodeAttributesFromStackTrace(array $frames): array
+    {
+        $filteredFrames = array_values(array_filter(
+            $frames,
+            static function (mixed $frame): bool {
+                if (!\is_array($frame)) {
+                    return false;
+                }
+
+                $class = (string) ($frame['class'] ?? '');
+                $file  = (string) ($frame['file'] ?? '');
+
+                return !str_contains($class, '\\Trace\\Instrumentation\\')
+                    && !str_contains($file, '/Trace/Instrumentation/');
+            },
+        ));
+
+        if ([] === $filteredFrames) {
+            $filteredFrames = array_values(array_filter($frames, 'is_array'));
+        }
+
+        $callerIndex = null;
+        foreach ($filteredFrames as $index => $frame) {
+            if (!empty($frame['file']) && !str_contains((string) $frame['file'], '/vendor/')) {
+                $callerIndex = $index;
+
+                break;
+            }
+        }
+
+        if (null === $callerIndex) {
+            foreach ($filteredFrames as $index => $frame) {
+                if (!empty($frame['file'])) {
+                    $callerIndex = $index;
+
+                    break;
+                }
+            }
+        }
+
+        $attributes = [];
+
+        if (null !== $callerIndex) {
+            $callerFrame    = $filteredFrames[$callerIndex];
+            $enclosingFrame = $filteredFrames[$callerIndex + 1] ?? $callerFrame;
+
+            $attributes[TraceAttributes::CODE_FILEPATH] = self::sanitiseAttributeValueString((string) $callerFrame['file']);
+
+            if (isset($callerFrame['line'])) {
+                $attributes[TraceAttributes::CODE_LINENO] = self::sanitiseAttributeValueString((int) $callerFrame['line']);
+            }
+
+            if (!empty($enclosingFrame['function'])) {
+                $attributes[TraceAttributes::CODE_FUNCTION] = self::sanitiseAttributeValueString((string) $enclosingFrame['function']);
+            }
+
+            if (!empty($enclosingFrame['class'])) {
+                $attributes[TraceAttributes::CODE_NAMESPACE] = self::sanitiseAttributeValueString((string) $enclosingFrame['class']);
+            }
+        }
+
+        $lines = [];
+        foreach ($filteredFrames as $i => $frame) {
+            $file = (string) ($frame['file'] ?? '[internal function]');
+            $line = isset($frame['line']) ? \sprintf('(%d)', (int) $frame['line']) : '';
+            $call = ($frame['class'] ?? '').($frame['type'] ?? '').($frame['function'] ?? '');
+
+            $lines[] = '' !== $call
+                ? \sprintf('#%d %s%s: %s()', $i, $file, $line, $call)
+                : \sprintf('#%d %s%s', $i, $file, $line);
+        }
+
+        if ([] !== $lines) {
+            $attributes[TraceAttributes::CODE_STACKTRACE] = implode("\n", $lines);
+        }
+
+        return $attributes;
     }
 
     private static function convertStatusCode(string $key): int
