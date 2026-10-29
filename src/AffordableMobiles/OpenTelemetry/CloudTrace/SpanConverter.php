@@ -114,12 +114,14 @@ class SpanConverter
             $spanOptions['links'][] = self::toLink($link);
         }
 
-        if ($span->getTotalDroppedEvents() > 0) {
-            $spanOptions['attributes'][self::KEY_DROPPED_EVENTS_COUNT] = self::sanitiseAttributeValueString($span->getTotalDroppedEvents());
+        $droppedEvents = $span->getTotalDroppedEvents();
+        if ($droppedEvents > 0) {
+            $spanOptions['attributes'][self::KEY_DROPPED_EVENTS_COUNT] = self::sanitiseAttributeValueString($droppedEvents);
         }
 
-        if ($span->getTotalDroppedLinks() > 0) {
-            $spanOptions['attributes'][self::KEY_DROPPED_LINKS_COUNT] = self::sanitiseAttributeValueString($span->getTotalDroppedLinks());
+        $droppedLinks = $span->getTotalDroppedLinks();
+        if ($droppedLinks > 0) {
+            $spanOptions['attributes'][self::KEY_DROPPED_LINKS_COUNT] = self::sanitiseAttributeValueString($droppedLinks);
         }
 
         $droppedAttributes = $span->getAttributes()->getDroppedAttributesCount()
@@ -164,30 +166,34 @@ class SpanConverter
 
         $filteredFrames = [] !== $nonInstrumentationFrames ? $nonInstrumentationFrames : $allValidFrames;
 
-        $callerIndex = null;
-        foreach ($filteredFrames as $index => $frame) {
-            if (!empty($frame['file']) && !str_contains((string) $frame['file'], '/vendor/')) {
-                $callerIndex = $index;
+        $callerIndex         = null;
+        $fallbackCallerIndex = null;
+        $lines               = [];
 
-                break;
-            }
-        }
+        foreach ($filteredFrames as $i => $frame) {
+            if (!empty($frame['file'])) {
+                $fallbackCallerIndex ??= $i;
 
-        if (null === $callerIndex) {
-            foreach ($filteredFrames as $index => $frame) {
-                if (!empty($frame['file'])) {
-                    $callerIndex = $index;
-
-                    break;
+                if (null === $callerIndex && !str_contains((string) $frame['file'], '/vendor/')) {
+                    $callerIndex = $i;
                 }
             }
+
+            $file = (string) ($frame['file'] ?? '[internal function]');
+            $call = ($frame['class'] ?? '').($frame['type'] ?? '').($frame['function'] ?? '');
+            $line = isset($frame['line']) ? \sprintf('(%d)', (int) $frame['line']) : '';
+
+            $lines[] = '' !== $call
+                ? \sprintf('#%d %s%s: %s()', $i, $file, $line, $call)
+                : \sprintf('#%d %s%s', $i, $file, $line);
         }
 
-        $attributes = [];
+        $resolvedCallerIndex = $callerIndex ?? $fallbackCallerIndex;
+        $attributes          = [];
 
-        if (null !== $callerIndex) {
-            $callerFrame    = $filteredFrames[$callerIndex];
-            $enclosingFrame = $filteredFrames[$callerIndex + 1] ?? $callerFrame;
+        if (null !== $resolvedCallerIndex) {
+            $callerFrame    = $filteredFrames[$resolvedCallerIndex];
+            $enclosingFrame = $filteredFrames[$resolvedCallerIndex + 1] ?? $callerFrame;
 
             $attributes[TraceAttributes::CODE_FILEPATH] = self::sanitiseAttributeValueString((string) $callerFrame['file']);
 
@@ -202,17 +208,6 @@ class SpanConverter
             if (!empty($enclosingFrame['class'])) {
                 $attributes[TraceAttributes::CODE_NAMESPACE] = self::sanitiseAttributeValueString((string) $enclosingFrame['class']);
             }
-        }
-
-        $lines = [];
-        foreach ($filteredFrames as $i => $frame) {
-            $file = (string) ($frame['file'] ?? '[internal function]');
-            $call = ($frame['class'] ?? '').($frame['type'] ?? '').($frame['function'] ?? '');
-            $line = isset($frame['line']) ? \sprintf('(%d)', (int) $frame['line']) : '';
-
-            $lines[] = '' !== $call
-                ? \sprintf('#%d %s%s: %s()', $i, $file, $line, $call)
-                : \sprintf('#%d %s%s', $i, $file, $line);
         }
 
         if ([] !== $lines) {
@@ -252,6 +247,8 @@ class SpanConverter
         $micros  = intdiv($nanos % ClockInterface::NANOS_PER_SECOND, ClockInterface::NANOS_PER_MICROSECOND);
         $nrem    = $nanos % ClockInterface::NANOS_PER_MICROSECOND;
 
+        // The 'U' format specifier (Unix epoch seconds) always creates a DateTimeImmutable in UTC (+00:00)
+        // regardless of the server's default timezone.
         $stamp = \DateTimeImmutable::createFromFormat('U.u', \sprintf('%d.%06d', $seconds, $micros));
 
         return $stamp->format('Y-m-d\TH:i:s.u').\sprintf('%03dZ', $nrem);
