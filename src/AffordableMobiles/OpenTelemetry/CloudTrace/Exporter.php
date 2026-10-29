@@ -84,9 +84,9 @@ class Exporter implements SpanExporterInterface
                 $result,
             );
         } catch (\Throwable $e) {
-            \trigger_error(
+            trigger_error(
                 \sprintf('CloudTrace Exporter failed to flush spans: %s', (string) $e),
-                \E_USER_WARNING,
+                E_USER_WARNING,
             );
 
             return false;

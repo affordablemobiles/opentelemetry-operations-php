@@ -144,24 +144,25 @@ class SpanConverter
      */
     private static function extractCodeAttributesFromStackTrace(array $frames): array
     {
-        $filteredFrames = array_values(array_filter(
-            $frames,
-            static function (mixed $frame): bool {
-                if (!\is_array($frame)) {
-                    return false;
-                }
+        $nonInstrumentationFrames = [];
+        $allValidFrames           = [];
 
-                $class = (string) ($frame['class'] ?? '');
-                $file  = (string) ($frame['file'] ?? '');
+        foreach ($frames as $frame) {
+            if (!\is_array($frame)) {
+                continue;
+            }
 
-                return !str_contains($class, '\\Trace\\Instrumentation\\')
-                    && !str_contains($file, '/Trace/Instrumentation/');
-            },
-        ));
+            $allValidFrames[] = $frame;
 
-        if ([] === $filteredFrames) {
-            $filteredFrames = array_values(array_filter($frames, 'is_array'));
+            $class = (string) ($frame['class'] ?? '');
+            $file  = (string) ($frame['file']  ?? '');
+
+            if (!str_contains($class, '\\Trace\\Instrumentation\\') && !str_contains($file, '/Trace/Instrumentation/')) {
+                $nonInstrumentationFrames[] = $frame;
+            }
         }
+
+        $filteredFrames = [] !== $nonInstrumentationFrames ? $nonInstrumentationFrames : $allValidFrames;
 
         $callerIndex = null;
         foreach ($filteredFrames as $index => $frame) {
@@ -206,8 +207,8 @@ class SpanConverter
         $lines = [];
         foreach ($filteredFrames as $i => $frame) {
             $file = (string) ($frame['file'] ?? '[internal function]');
-            $line = isset($frame['line']) ? \sprintf('(%d)', (int) $frame['line']) : '';
             $call = ($frame['class'] ?? '').($frame['type'] ?? '').($frame['function'] ?? '');
+            $line = isset($frame['line']) ? \sprintf('(%d)', (int) $frame['line']) : '';
 
             $lines[] = '' !== $call
                 ? \sprintf('#%d %s%s: %s()', $i, $file, $line, $call)
