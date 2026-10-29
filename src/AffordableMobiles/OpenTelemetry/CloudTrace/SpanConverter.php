@@ -18,10 +18,10 @@ use OpenTelemetry\SemConv\TraceAttributes;
 
 class SpanConverter
 {
-    public const KEY_DROPPED_ATTRIBUTES_COUNT      = 'otel.dropped_attributes_count';
-    public const KEY_DROPPED_EVENTS_COUNT          = 'otel.dropped_events_count';
-    public const KEY_DROPPED_LINKS_COUNT           = 'otel.dropped_links_count';
-    public const KEY_AGENT                         = 'g.co/agent';
+    public const KEY_DROPPED_ATTRIBUTES_COUNT = 'otel.dropped_attributes_count';
+    public const KEY_DROPPED_EVENTS_COUNT     = 'otel.dropped_events_count';
+    public const KEY_DROPPED_LINKS_COUNT      = 'otel.dropped_links_count';
+    public const KEY_AGENT                    = 'g.co/agent';
 
     public const STATUS_MAP = [
         StatusCode::STATUS_OK    => GrpcCode::OK,
@@ -29,32 +29,32 @@ class SpanConverter
     ];
 
     public const ATTRIBUTE_MAP = [
-        TraceAttributes::HTTP_SCHEME                                 => '/http/client_protocol',
-        TraceAttributes::HTTP_METHOD                                 => '/http/method',
-        TraceAttributes::HTTP_REQUEST_CONTENT_LENGTH                 => '/http/request/size',
-        TraceAttributes::HTTP_RESPONSE_CONTENT_LENGTH                => '/http/response/size',
-        TraceAttributes::HTTP_ROUTE                                  => '/http/route',
-        TraceAttributes::HTTP_RESPONSE_STATUS_CODE                   => '/http/status_code',
-        TraceAttributes::HTTP_URL                                    => '/http/url',
-        TraceAttributes::HTTP_USER_AGENT                             => '/http/user_agent',
-        TraceAttributes::HTTP_HOST                                   => '/http/host',
+        TraceAttributes::HTTP_SCHEME                  => '/http/client_protocol',
+        TraceAttributes::URL_SCHEME                   => '/http/client_protocol',
+        TraceAttributes::HTTP_METHOD                  => '/http/method',
+        TraceAttributes::HTTP_REQUEST_METHOD          => '/http/method',
+        TraceAttributes::HTTP_REQUEST_CONTENT_LENGTH  => '/http/request/size',
+        TraceAttributes::HTTP_REQUEST_BODY_SIZE       => '/http/request/size',
+        TraceAttributes::HTTP_RESPONSE_CONTENT_LENGTH => '/http/response/size',
+        TraceAttributes::HTTP_RESPONSE_BODY_SIZE      => '/http/response/size',
+        TraceAttributes::HTTP_ROUTE                   => '/http/route',
+        TraceAttributes::HTTP_RESPONSE_STATUS_CODE    => '/http/status_code',
+        TraceAttributes::HTTP_URL                     => '/http/url',
+        TraceAttributes::URL_FULL                     => '/http/url',
+        TraceAttributes::HTTP_USER_AGENT              => '/http/user_agent',
+        TraceAttributes::USER_AGENT_ORIGINAL          => '/http/user_agent',
+        TraceAttributes::HTTP_HOST                    => '/http/host',
+        TraceAttributes::SERVER_ADDRESS               => '/http/host',
     ];
-
-    private readonly \DateTimeZone $timezone;
-
-    public function __construct()
-    {
-        $this->timezone = new \DateTimeZone('UTC');
-    }
 
     public function convertSpan(SpanDataInterface $span): GoogleSpan
     {
         $spanParent = $span->getParentContext();
 
         $spanOptions = [
-            'spanId'            => $span->getSpanId(),
-            'name'              => $span->getName(),
-            'startTime'         => self::nanoEpochToZulu(
+            'spanId'    => $span->getSpanId(),
+            'name'      => $span->getName(),
+            'startTime' => self::nanoEpochToZulu(
                 $span->getStartEpochNanos(),
             ),
             'endTime' => self::nanoEpochToZulu(
@@ -110,11 +110,11 @@ class SpanConverter
         }
 
         if ($span->getTotalDroppedEvents() > 0) {
-            $spanOptions['attributes'][self::KEY_DROPPED_EVENTS_COUNT] = $span->getTotalDroppedEvents();
+            $spanOptions['attributes'][self::KEY_DROPPED_EVENTS_COUNT] = self::sanitiseAttributeValueString($span->getTotalDroppedEvents());
         }
 
         if ($span->getTotalDroppedLinks() > 0) {
-            $spanOptions['attributes'][self::KEY_DROPPED_LINKS_COUNT] = $span->getTotalDroppedLinks();
+            $spanOptions['attributes'][self::KEY_DROPPED_LINKS_COUNT] = self::sanitiseAttributeValueString($span->getTotalDroppedLinks());
         }
 
         $droppedAttributes = $span->getAttributes()->getDroppedAttributesCount()
@@ -122,7 +122,7 @@ class SpanConverter
             + $span->getResource()->getAttributes()->getDroppedAttributesCount();
 
         if ($droppedAttributes > 0) {
-            $spanOptions['attributes'][self::KEY_DROPPED_ATTRIBUTES_COUNT] = $droppedAttributes;
+            $spanOptions['attributes'][self::KEY_DROPPED_ATTRIBUTES_COUNT] = self::sanitiseAttributeValueString($droppedAttributes);
         }
 
         $spanOptions['attributes'] = $this->convertAttributes(
@@ -141,7 +141,7 @@ class SpanConverter
         throw new \Exception('invalid status code');
     }
 
-    private static function convertAttributes(array $attributes)
+    private static function convertAttributes(array $attributes): array
     {
         $newAttributes = [];
 
@@ -158,13 +158,10 @@ class SpanConverter
 
     private static function nanoEpochToZulu(int $nanos): string
     {
-        $seconds = intdiv($nanos, ClockInterface::NANOS_PER_SECOND);
-        $micros  = intdiv($nanos % ClockInterface::NANOS_PER_SECOND, ClockInterface::NANOS_PER_MICROSECOND);
-        $nrem    = $nanos % ClockInterface::NANOS_PER_MICROSECOND;
+        $seconds        = intdiv($nanos, ClockInterface::NANOS_PER_SECOND);
+        $nanosRemainder = $nanos % ClockInterface::NANOS_PER_SECOND;
 
-        $stamp = \DateTimeImmutable::createFromFormat('U.u', $seconds.'.'.$micros);
-
-        return $stamp->format('Y-m-d\TH:i:s.u').$nrem.'Z';
+        return gmdate('Y-m-d\TH:i:s', $seconds).\sprintf('.%09dZ', $nanosRemainder);
     }
 
     private static function sanitiseAttributeValueString(array|bool|float|int|string $value): string
