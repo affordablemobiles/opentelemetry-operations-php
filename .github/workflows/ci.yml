@@ -22,6 +22,7 @@ jobs:
 
       - name: Install Composer
         run: |
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
           curl -sS https://getcomposer.org/installer -o composer-setup.php
           php composer-setup.php --install-dir=/usr/local/bin --filename=composer
           rm composer-setup.php
@@ -44,6 +45,7 @@ jobs:
 
       - name: Install Composer
         run: |
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
           curl -sS https://getcomposer.org/installer -o composer-setup.php
           php composer-setup.php --install-dir=/usr/local/bin --filename=composer
           rm composer-setup.php

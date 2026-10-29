@@ -157,7 +157,7 @@ class SpanConverter
             $class = (string) ($frame['class'] ?? '');
             $file  = (string) ($frame['file']  ?? '');
 
-            if (!str_contains($class, '\\Trace\\Instrumentation\\') && !str_contains($file, '/Trace/Instrumentation/')) {
+            if (!str_contains($class, '\Trace\Instrumentation\\') && !str_contains($file, '/Trace/Instrumentation/')) {
                 $nonInstrumentationFrames[] = $frame;
             }
         }

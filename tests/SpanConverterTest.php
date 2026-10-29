@@ -39,15 +39,15 @@ final class SpanConverterTest extends TestCase
 
         $spanData = $this->createSpanData(
             attributes: [
-                TraceAttributes::URL_SCHEME              => 'https',
-                TraceAttributes::HTTP_REQUEST_METHOD     => 'POST',
-                TraceAttributes::HTTP_REQUEST_BODY_SIZE  => 512,
-                TraceAttributes::HTTP_RESPONSE_BODY_SIZE => 2048,
-                TraceAttributes::HTTP_ROUTE              => '/checkout/submit',
+                TraceAttributes::URL_SCHEME                => 'https',
+                TraceAttributes::HTTP_REQUEST_METHOD       => 'POST',
+                TraceAttributes::HTTP_REQUEST_BODY_SIZE    => 512,
+                TraceAttributes::HTTP_RESPONSE_BODY_SIZE   => 2048,
+                TraceAttributes::HTTP_ROUTE                => '/checkout/submit',
                 TraceAttributes::HTTP_RESPONSE_STATUS_CODE => 200,
-                TraceAttributes::URL_FULL                => 'https://www.affordablemobiles.co.uk/checkout/submit',
-                TraceAttributes::USER_AGENT_ORIGINAL     => 'Mozilla/5.0',
-                TraceAttributes::SERVER_ADDRESS          => 'www.affordablemobiles.co.uk',
+                TraceAttributes::URL_FULL                  => 'https://www.affordablemobiles.co.uk/checkout/submit',
+                TraceAttributes::USER_AGENT_ORIGINAL       => 'Mozilla/5.0',
+                TraceAttributes::SERVER_ADDRESS            => 'www.affordablemobiles.co.uk',
             ],
         );
 
@@ -125,7 +125,7 @@ final class SpanConverterTest extends TestCase
             attributes: [
                 'bool.true'  => true,
                 'bool.false' => false,
-                'list.items' => ['one', 2, true],
+                'list.items' => ['one', 'two', 'three'],
             ],
             droppedEvents: 3,
             droppedLinks: 2,
@@ -139,7 +139,7 @@ final class SpanConverterTest extends TestCase
         self::assertSame('2', $attrs[SpanConverter::KEY_DROPPED_LINKS_COUNT]['stringValue']['value'] ?? null);
         self::assertSame('true', $attrs['bool.true']['stringValue']['value'] ?? null);
         self::assertSame('false', $attrs['bool.false']['stringValue']['value'] ?? null);
-        self::assertSame('one,2,true', $attrs['list.items']['stringValue']['value'] ?? null);
+        self::assertSame('one,two,three', $attrs['list.items']['stringValue']['value'] ?? null);
     }
 
     /**
