@@ -158,10 +158,13 @@ class SpanConverter
 
     private static function nanoEpochToZulu(int $nanos): string
     {
-        $seconds        = intdiv($nanos, ClockInterface::NANOS_PER_SECOND);
-        $nanosRemainder = $nanos % ClockInterface::NANOS_PER_SECOND;
+        $seconds = intdiv($nanos, ClockInterface::NANOS_PER_SECOND);
+        $micros  = intdiv($nanos % ClockInterface::NANOS_PER_SECOND, ClockInterface::NANOS_PER_MICROSECOND);
+        $nrem    = $nanos % ClockInterface::NANOS_PER_MICROSECOND;
 
-        return gmdate('Y-m-d\TH:i:s', $seconds).\sprintf('.%09dZ', $nanosRemainder);
+        $stamp = \DateTimeImmutable::createFromFormat('U.u', \sprintf('%d.%06d', $seconds, $micros));
+
+        return $stamp->format('Y-m-d\TH:i:s.u').\sprintf('%03dZ', $nrem);
     }
 
     private static function sanitiseAttributeValueString(array|bool|float|int|string $value): string
