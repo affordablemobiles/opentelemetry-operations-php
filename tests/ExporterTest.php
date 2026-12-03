@@ -8,6 +8,7 @@ use AffordableMobiles\OpenTelemetry\CloudTrace\AuthenticatedOtlpTransport;
 use AffordableMobiles\OpenTelemetry\CloudTrace\Exporter;
 use AffordableMobiles\OpenTelemetry\CloudTrace\SpanNormalizer;
 use Google\Auth\FetchAuthTokenInterface;
+use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
 use OpenTelemetry\API\Trace\SpanContext;
 use OpenTelemetry\API\Trace\SpanKind;
@@ -153,7 +154,7 @@ final class ExporterTest extends TestCase
         );
 
         $ref    = new \ReflectionMethod(AuthenticatedOtlpTransport::class, 'recordHttpError');
-        $psrReq = (new \Nyholm\Psr7\\Factory\Psr17Factory())->createRequest('POST', 'https://telemetry.googleapis.com/v1/traces');
+        $psrReq = (new Psr17Factory())->createRequest('POST', 'https://telemetry.googleapis.com/v1/traces');
         $psrRes = new Response(403, [], '{"error":{"code":403,"message":"Permission telemetry.traces.write denied on resource projects/test"}}');
 
         $ref->invoke($transport, 403, $psrRes, $psrReq);
