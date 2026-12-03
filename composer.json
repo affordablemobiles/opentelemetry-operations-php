@@ -12,7 +12,6 @@
     "require": {
         "php": "^8.3",
         "google/auth": "^1.28",
-        "google/protobuf": "^3.21 || ^4.0 || ^5.0",
         "nyholm/psr7": "^1.8",
         "open-telemetry/exporter-otlp": "^1.0",
         "open-telemetry/sdk": "^1.13",
@@ -20,7 +19,7 @@
         "psr/http-client": "^1.0",
         "psr/http-message": "^1.1 || ^2.0",
         "psr/log": "^1.1 || ^2.0 || ^3.0",
-        "symfony/http-client": "^6.4 || ^7.0"
+        "symfony/http-client": "^6.4 || ^7.0 || ^8.0"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.64",
