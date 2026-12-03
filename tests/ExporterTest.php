@@ -95,6 +95,63 @@ final class ExporterTest extends TestCase
         self::assertCount(1, $capturedPayloads);
     }
 
+    public function testForceFlushSplitsBatchWhenCumulativeAttributesExceed7000(): void
+    {
+        $exportedChunks = [];
+        $delegate       = $this->createMock(SpanExporterInterface::class);
+        $delegate->method('export')
+            ->willReturnCallback(static function (iterable $batch) use (&$exportedChunks) {
+                $exportedChunks[] = \is_array($batch) ? $batch : iterator_to_array($batch);
+
+                return new CompletedFuture(true);
+            });
+
+        $exporter = new Exporter($delegate, new SpanNormalizer('test-project'));
+
+        $tenAttrs = [];
+        for ($i = 0; $i < 10; ++$i) {
+            $tenAttrs['attr_'.$i] = 'val_'.$i;
+        }
+
+        $spans = [];
+        for ($s = 0; $s < 750; ++$s) {
+            $spans[] = $this->createDummySpan($tenAttrs);
+        }
+
+        $exporter->export($spans);
+        self::assertTrue($exporter->forceFlush());
+
+        self::assertCount(2, $exportedChunks, '7,500 span attributes must split into 2 chunks under the 7,000-attribute cap.');
+        self::assertCount(699, $exportedChunks[0]);
+        self::assertCount(51, $exportedChunks[1]);
+    }
+
+    public function testForceFlushSplitsBatchWhenEstimatedBytesExceed3MiB(): void
+    {
+        $exportedChunks = [];
+        $delegate       = $this->createMock(SpanExporterInterface::class);
+        $delegate->method('export')
+            ->willReturnCallback(static function (iterable $batch) use (&$exportedChunks) {
+                $exportedChunks[] = \is_array($batch) ? $batch : iterator_to_array($batch);
+
+                return new CompletedFuture(true);
+            });
+
+        $exporter     = new Exporter($delegate, new SpanNormalizer('test-project'));
+        $largeSqlAttr = ['db.statement' => str_repeat('S', 60000)];
+
+        $spans = [];
+        for ($s = 0; $s < 60; ++$s) {
+            $spans[] = $this->createDummySpan($largeSqlAttr);
+        }
+
+        $exporter->export($spans);
+        self::assertTrue($exporter->forceFlush());
+
+        self::assertCount(2, $exportedChunks, '~3.6 MB of span attributes must split into 2 chunks under the 3 MiB cap.');
+        self::assertSame(60, \count($exportedChunks[0]) + \count($exportedChunks[1]));
+    }
+
     public function testForceFlushTriggersUserWarningWhenOtlpTransportFails(): void
     {
         $credentials = $this->createMock(FetchAuthTokenInterface::class);
@@ -165,7 +222,10 @@ final class ExporterTest extends TestCase
         self::assertStringContainsString('Direct exporter failure', $capturedWarning);
     }
 
-    private function createDummySpan(): SpanDataInterface
+    /**
+     * @param array<string, mixed> $attributes
+     */
+    private function createDummySpan(array $attributes = ['http.request.method' => 'GET']): SpanDataInterface
     {
         $span = $this->createMock(SpanDataInterface::class);
         $ctx  = SpanContext::create('0af7651916cd43dd8448eb211c80319c', 'b7ad6b7169203331');
@@ -181,8 +241,11 @@ final class ExporterTest extends TestCase
         $span->method('getStartEpochNanos')->willReturn(1793190422005432005);
         $span->method('getEndEpochNanos')->willReturn(1793190422105432005);
         $span->method('getInstrumentationScope')->willReturn(new InstrumentationScope('test-scope', '1.0.0', null, Attributes::create([])));
-        $span->method('getResource')->willReturn(ResourceInfo::create(Attributes::create(['service.name' => 'default'])));
-        $span->method('getAttributes')->willReturn(Attributes::create(['http.request.method' => 'GET']));
+        $span->method('getResource')->willReturn(ResourceInfo::create(Attributes::create([
+            'gcp.project_id' => 'test-project',
+            'service.name'   => 'default',
+        ])));
+        $span->method('getAttributes')->willReturn(Attributes::create($attributes));
         $span->method('getLinks')->willReturn([]);
         $span->method('getEvents')->willReturn([]);
         $span->method('getStatus')->willReturn(StatusData::unset());

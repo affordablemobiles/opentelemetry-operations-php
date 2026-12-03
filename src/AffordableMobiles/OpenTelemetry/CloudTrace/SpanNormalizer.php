@@ -14,13 +14,13 @@ use OpenTelemetry\SemConv\TraceAttributes;
 /**
  * Normalizes spans prior to OTLP serialization:
  *  1. Converts legacy serialized PHP `stackTrace` attributes into standard OTel `code.*` attributes
- *     (supporting up to 64 KiB `code.stacktrace` values on `telemetry.googleapis.com`).
+ *     (supporting up to 65,532-byte `code.stacktrace` values stored in Cloud Trace).
  *  2. Ensures `gcp.project_id` (required by `telemetry.googleapis.com`) and serverless `service.name`
  *     fallbacks are present on the span's `ResourceInfo`.
  */
 class SpanNormalizer
 {
-    private const MAX_ATTRIBUTE_BYTES = 65536;
+    private const MAX_ATTRIBUTE_BYTES = 65532;
 
     private bool $projectIdResolved = false;
     private ?string $projectId      = null;
