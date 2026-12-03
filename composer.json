@@ -12,7 +12,7 @@
     "require": {
         "php": "^8.3",
         "google/auth": "^1.28",
-        "google/protobuf": "^3.21 || ^4.0",
+        "google/protobuf": "^3.21 || ^4.0 || ^5.0",
         "nyholm/psr7": "^1.8",
         "open-telemetry/exporter-otlp": "^1.0",
         "open-telemetry/sdk": "^1.13",
