@@ -29,13 +29,16 @@ class Exporter implements SpanExporterInterface
 
     private ?SpanExporterInterface $delegateExporter = null;
 
+    private readonly ?AuthenticatedOtlpTransport $transport;
+
     public function __construct(
-        SpanExporterInterface|AuthenticatedOtlpTransport $exporterOrTransport,
+        AuthenticatedOtlpTransport|SpanExporterInterface $exporterOrTransport,
         private readonly SpanNormalizer $normalizer = new SpanNormalizer(),
-        private readonly ?AuthenticatedOtlpTransport $transport = null,
+        ?AuthenticatedOtlpTransport $transport = null,
     ) {
         if ($exporterOrTransport instanceof SpanExporterInterface) {
             $this->delegateExporter = $exporterOrTransport;
+            $this->transport        = $transport;
         } else {
             $this->transport = $exporterOrTransport;
         }
