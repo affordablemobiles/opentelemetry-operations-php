@@ -138,9 +138,11 @@ final class ExporterTest extends TestCase
         );
 
         $exporter->export([$this->createDummySpan()]);
-        self::assertTrue($exporter->forceFlush());
+        $exporter->forceFlush();
+
         self::assertCount(1, $reportedWarnings);
         self::assertStringContainsString('Span attribute limit exceeded', $reportedWarnings[0][0]);
+        self::assertStringContainsString('3', $reportedWarnings[0][0]);
     }
 
     public function testHttpErrorResponseBodySnippetIsCapturedViaRecordHttpError(): void

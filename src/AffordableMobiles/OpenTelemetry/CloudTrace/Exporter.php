@@ -38,6 +38,8 @@ class Exporter implements SpanExporterInterface
 
     private ?AbstractLogger $partialSuccessLogger = null;
 
+    private ?string $lastExporterDiagnostic = null;
+
     private readonly ?AuthenticatedOtlpTransport $transport;
 
     public function __construct(
@@ -108,14 +110,15 @@ class Exporter implements SpanExporterInterface
 
             try {
                 foreach ($chunks as $chunk) {
-                    $ok = (bool) $exporter->export($chunk, $cancellation)->await();
+                    $this->lastExporterDiagnostic = null;
+                    $ok                           = (bool) $exporter->export($chunk, $cancellation)->await();
 
                     if (!$ok) {
                         $allSucceeded = false;
                         $lastError    = $this->transport?->getLastError();
                         $detail       = null !== $lastError
                             ? (string) $lastError
-                            : 'OTLP SpanExporter returned false without throwing an exception.';
+                            : ($this->lastExporterDiagnostic ?? 'OTLP SpanExporter returned false without throwing an exception.');
 
                         $this->reportWarning(
                             \sprintf('CloudTrace Exporter failed to flush spans: %s', $detail),
@@ -215,7 +218,7 @@ class Exporter implements SpanExporterInterface
             $addedScopeBytes = 0;
             if (!isset($seenScopes[$scopeId])) {
                 $scopeAttrs      = $scope->getAttributes();
-                $addedScopeAttrs = $scope->getAttributes()->count();
+                $addedScopeAttrs = $scopeAttrs->count();
                 $addedScopeBytes = self::estimateAttributesBytes($scopeAttrs);
             }
 
@@ -272,7 +275,7 @@ class Exporter implements SpanExporterInterface
 
         foreach ($span->getLinks() as $link) {
             $linkAttrs   = $link->getAttributes();
-            $attributes += $linkAttrs->count();
+            $attributes += $link->getAttributes()->count();
             $bytes      += 64 + self::estimateAttributesBytes($linkAttrs);
         }
 
@@ -308,12 +311,18 @@ class Exporter implements SpanExporterInterface
 
         $this->partialSuccessLogger = new class(function (string $message, ?\Throwable $exception): void {
             $this->reportWarning($message, $exception);
+        }, function (string $diagnostic): void {
+            $this->lastExporterDiagnostic = $diagnostic;
         }) extends AbstractLogger {
-            public function __construct(private readonly \Closure $onWarning) {}
+            public function __construct(
+                private readonly \Closure $onWarning,
+                private readonly \Closure $onErrorDiagnostic,
+            ) {}
 
             public function log($level, string|\Stringable $message, array $context = []): void
             {
-                if (LogLevel::WARNING !== (string) $level) {
+                $levelStr = (string) $level;
+                if (LogLevel::WARNING !== $levelStr && LogLevel::ERROR !== $levelStr) {
                     return;
                 }
 
@@ -324,14 +333,23 @@ class Exporter implements SpanExporterInterface
                     }
                 }
 
-                $exception = ($context['exception'] ?? null) instanceof \Throwable
-                    ? $context['exception']
-                    : null;
+                $formatted = implode(', ', $parts);
 
-                ($this->onWarning)(
-                    \sprintf('CloudTrace Exporter warning: %s', implode(', ', $parts)),
-                    $exception,
-                );
+                if (LogLevel::WARNING === $levelStr) {
+                    $exception = ($context['exception'] ?? null) instanceof \Throwable
+                        ? $context['exception']
+                        : null;
+
+                    ($this->onWarning)(
+                        \sprintf('CloudTrace Exporter warning: %s', $formatted),
+                        $exception,
+                    );
+
+                    return;
+                }
+
+                // OTLP SpanExporter 1.x logs partial rejections at ERROR level and returns false
+                ($this->onErrorDiagnostic)($formatted);
             }
         };
 
