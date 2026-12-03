@@ -18,10 +18,10 @@ use OpenTelemetry\SemConv\TraceAttributes;
 
 class SpanConverter
 {
-    public const KEY_DROPPED_ATTRIBUTES_COUNT      = 'otel.dropped_attributes_count';
-    public const KEY_DROPPED_EVENTS_COUNT          = 'otel.dropped_events_count';
-    public const KEY_DROPPED_LINKS_COUNT           = 'otel.dropped_links_count';
-    public const KEY_AGENT                         = 'g.co/agent';
+    public const KEY_DROPPED_ATTRIBUTES_COUNT = 'otel.dropped_attributes_count';
+    public const KEY_DROPPED_EVENTS_COUNT     = 'otel.dropped_events_count';
+    public const KEY_DROPPED_LINKS_COUNT      = 'otel.dropped_links_count';
+    public const KEY_AGENT                    = 'g.co/agent';
 
     public const STATUS_MAP = [
         StatusCode::STATUS_OK    => GrpcCode::OK,
@@ -29,32 +29,32 @@ class SpanConverter
     ];
 
     public const ATTRIBUTE_MAP = [
-        TraceAttributes::HTTP_SCHEME                                 => '/http/client_protocol',
-        TraceAttributes::HTTP_METHOD                                 => '/http/method',
-        TraceAttributes::HTTP_REQUEST_CONTENT_LENGTH                 => '/http/request/size',
-        TraceAttributes::HTTP_RESPONSE_CONTENT_LENGTH                => '/http/response/size',
-        TraceAttributes::HTTP_ROUTE                                  => '/http/route',
-        TraceAttributes::HTTP_RESPONSE_STATUS_CODE                   => '/http/status_code',
-        TraceAttributes::HTTP_URL                                    => '/http/url',
-        TraceAttributes::HTTP_USER_AGENT                             => '/http/user_agent',
-        TraceAttributes::HTTP_HOST                                   => '/http/host',
+        TraceAttributes::HTTP_SCHEME                  => '/http/client_protocol',
+        TraceAttributes::URL_SCHEME                   => '/http/client_protocol',
+        TraceAttributes::HTTP_METHOD                  => '/http/method',
+        TraceAttributes::HTTP_REQUEST_METHOD          => '/http/method',
+        TraceAttributes::HTTP_REQUEST_CONTENT_LENGTH  => '/http/request/size',
+        TraceAttributes::HTTP_REQUEST_BODY_SIZE       => '/http/request/size',
+        TraceAttributes::HTTP_RESPONSE_CONTENT_LENGTH => '/http/response/size',
+        TraceAttributes::HTTP_RESPONSE_BODY_SIZE      => '/http/response/size',
+        TraceAttributes::HTTP_ROUTE                   => '/http/route',
+        TraceAttributes::HTTP_RESPONSE_STATUS_CODE    => '/http/status_code',
+        TraceAttributes::HTTP_URL                     => '/http/url',
+        TraceAttributes::URL_FULL                     => '/http/url',
+        TraceAttributes::HTTP_USER_AGENT              => '/http/user_agent',
+        TraceAttributes::USER_AGENT_ORIGINAL          => '/http/user_agent',
+        TraceAttributes::HTTP_HOST                    => '/http/host',
+        TraceAttributes::SERVER_ADDRESS               => '/http/host',
     ];
-
-    private readonly \DateTimeZone $timezone;
-
-    public function __construct()
-    {
-        $this->timezone = new \DateTimeZone('UTC');
-    }
 
     public function convertSpan(SpanDataInterface $span): GoogleSpan
     {
         $spanParent = $span->getParentContext();
 
         $spanOptions = [
-            'spanId'            => $span->getSpanId(),
-            'name'              => $span->getName(),
-            'startTime'         => self::nanoEpochToZulu(
+            'spanId'    => $span->getSpanId(),
+            'name'      => $span->getName(),
+            'startTime' => self::nanoEpochToZulu(
                 $span->getStartEpochNanos(),
             ),
             'endTime' => self::nanoEpochToZulu(
@@ -84,9 +84,14 @@ class SpanConverter
         }
 
         foreach ($span->getAttributes() as $k => $v) {
-            if ('stackTrace' === $k) {
+            if ('stackTrace' === $k && \is_string($v)) {
                 try {
-                    $spanOptions['stackTrace'] = unserialize($v, ['allowed_classes' => false]);
+                    $frames = unserialize($v, ['allowed_classes' => false]);
+                    if (\is_array($frames) && [] !== $frames) {
+                        foreach (self::extractCodeAttributesFromStackTrace($frames) as $codeKey => $codeValue) {
+                            $spanOptions['attributes'][$codeKey] ??= $codeValue;
+                        }
+                    }
                 } catch (\Throwable $ex) {
                 }
             } else {
@@ -109,12 +114,14 @@ class SpanConverter
             $spanOptions['links'][] = self::toLink($link);
         }
 
-        if ($span->getTotalDroppedEvents() > 0) {
-            $spanOptions['attributes'][self::KEY_DROPPED_EVENTS_COUNT] = $span->getTotalDroppedEvents();
+        $droppedEvents = $span->getTotalDroppedEvents();
+        if ($droppedEvents > 0) {
+            $spanOptions['attributes'][self::KEY_DROPPED_EVENTS_COUNT] = self::sanitiseAttributeValueString($droppedEvents);
         }
 
-        if ($span->getTotalDroppedLinks() > 0) {
-            $spanOptions['attributes'][self::KEY_DROPPED_LINKS_COUNT] = $span->getTotalDroppedLinks();
+        $droppedLinks = $span->getTotalDroppedLinks();
+        if ($droppedLinks > 0) {
+            $spanOptions['attributes'][self::KEY_DROPPED_LINKS_COUNT] = self::sanitiseAttributeValueString($droppedLinks);
         }
 
         $droppedAttributes = $span->getAttributes()->getDroppedAttributesCount()
@@ -122,7 +129,7 @@ class SpanConverter
             + $span->getResource()->getAttributes()->getDroppedAttributesCount();
 
         if ($droppedAttributes > 0) {
-            $spanOptions['attributes'][self::KEY_DROPPED_ATTRIBUTES_COUNT] = $droppedAttributes;
+            $spanOptions['attributes'][self::KEY_DROPPED_ATTRIBUTES_COUNT] = self::sanitiseAttributeValueString($droppedAttributes);
         }
 
         $spanOptions['attributes'] = $this->convertAttributes(
@@ -130,6 +137,84 @@ class SpanConverter
         );
 
         return new GoogleSpan($span->getTraceId(), $spanOptions);
+    }
+
+    /**
+     * @param array<int, mixed> $frames
+     *
+     * @return array<string, string>
+     */
+    private static function extractCodeAttributesFromStackTrace(array $frames): array
+    {
+        $nonInstrumentationFrames = [];
+        $allValidFrames           = [];
+
+        foreach ($frames as $frame) {
+            if (!\is_array($frame)) {
+                continue;
+            }
+
+            $allValidFrames[] = $frame;
+
+            $class = (string) ($frame['class'] ?? '');
+            $file  = (string) ($frame['file']  ?? '');
+
+            if (!str_contains($class, '\Trace\Instrumentation\\') && !str_contains($file, '/Trace/Instrumentation/')) {
+                $nonInstrumentationFrames[] = $frame;
+            }
+        }
+
+        $filteredFrames = [] !== $nonInstrumentationFrames ? $nonInstrumentationFrames : $allValidFrames;
+
+        $callerIndex         = null;
+        $fallbackCallerIndex = null;
+        $lines               = [];
+
+        foreach ($filteredFrames as $i => $frame) {
+            if (!empty($frame['file'])) {
+                $fallbackCallerIndex ??= $i;
+
+                if (null === $callerIndex && !str_contains((string) $frame['file'], '/vendor/')) {
+                    $callerIndex = $i;
+                }
+            }
+
+            $file = (string) ($frame['file'] ?? '[internal function]');
+            $call = ($frame['class'] ?? '').($frame['type'] ?? '').($frame['function'] ?? '');
+            $line = isset($frame['line']) ? \sprintf('(%d)', (int) $frame['line']) : '';
+
+            $lines[] = '' !== $call
+                ? \sprintf('#%d %s%s: %s()', $i, $file, $line, $call)
+                : \sprintf('#%d %s%s', $i, $file, $line);
+        }
+
+        $resolvedCallerIndex = $callerIndex ?? $fallbackCallerIndex;
+        $attributes          = [];
+
+        if (null !== $resolvedCallerIndex) {
+            $callerFrame    = $filteredFrames[$resolvedCallerIndex];
+            $enclosingFrame = $filteredFrames[$resolvedCallerIndex + 1] ?? $callerFrame;
+
+            $attributes[TraceAttributes::CODE_FILEPATH] = self::sanitiseAttributeValueString((string) $callerFrame['file']);
+
+            if (isset($callerFrame['line'])) {
+                $attributes[TraceAttributes::CODE_LINENO] = self::sanitiseAttributeValueString((int) $callerFrame['line']);
+            }
+
+            if (!empty($enclosingFrame['function'])) {
+                $attributes[TraceAttributes::CODE_FUNCTION] = self::sanitiseAttributeValueString((string) $enclosingFrame['function']);
+            }
+
+            if (!empty($enclosingFrame['class'])) {
+                $attributes[TraceAttributes::CODE_NAMESPACE] = self::sanitiseAttributeValueString((string) $enclosingFrame['class']);
+            }
+        }
+
+        if ([] !== $lines) {
+            $attributes[TraceAttributes::CODE_STACKTRACE] = implode("\n", $lines);
+        }
+
+        return $attributes;
     }
 
     private static function convertStatusCode(string $key): int
@@ -141,7 +226,7 @@ class SpanConverter
         throw new \Exception('invalid status code');
     }
 
-    private static function convertAttributes(array $attributes)
+    private static function convertAttributes(array $attributes): array
     {
         $newAttributes = [];
 
@@ -162,9 +247,11 @@ class SpanConverter
         $micros  = intdiv($nanos % ClockInterface::NANOS_PER_SECOND, ClockInterface::NANOS_PER_MICROSECOND);
         $nrem    = $nanos % ClockInterface::NANOS_PER_MICROSECOND;
 
-        $stamp = \DateTimeImmutable::createFromFormat('U.u', $seconds.'.'.$micros);
+        // The 'U' format specifier (Unix epoch seconds) always creates a DateTimeImmutable in UTC (+00:00)
+        // regardless of the server's default timezone.
+        $stamp = \DateTimeImmutable::createFromFormat('U.u', \sprintf('%d.%06d', $seconds, $micros));
 
-        return $stamp->format('Y-m-d\TH:i:s.u').$nrem.'Z';
+        return $stamp->format('Y-m-d\TH:i:s.u').\sprintf('%03dZ', $nrem);
     }
 
     private static function sanitiseAttributeValueString(array|bool|float|int|string $value): string

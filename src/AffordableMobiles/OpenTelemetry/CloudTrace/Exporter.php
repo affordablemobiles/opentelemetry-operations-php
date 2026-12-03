@@ -20,7 +20,7 @@ class Exporter implements SpanExporterInterface
     /** @var list<SpanDataInterface> */
     private array $batch = [];
 
-    private static ?Exporter $instance;
+    private static ?Exporter $instance = null;
 
     public function __construct(
         private readonly GoogleTraceClient $traceClient
@@ -47,6 +47,18 @@ class Exporter implements SpanExporterInterface
 
     public function shutdown(?CancellationInterface $cancellation = null): bool
     {
+        return $this->forceFlush($cancellation);
+    }
+
+    public function forceFlush(?CancellationInterface $cancellation = null): bool
+    {
+        if ([] === $this->batch) {
+            return true;
+        }
+
+        $spans       = $this->batch;
+        $this->batch = [];
+
         /**
          * Create a new Trace object with blank metadata,
          *  as projectId is inherited from the TraceClient and traceId should already be filled on the spans.
@@ -63,18 +75,21 @@ class Exporter implements SpanExporterInterface
         $result->setSpans(
             array_map(
                 fn (SpanDataInterface $span): GoogleSpan => $this->converter->convertSpan($span),
-                $this->batch,
+                $spans,
             ),
         );
 
-        // FutureInterface<bool>
-        return $this->traceClient->insert(
-            $result,
-        );
-    }
+        try {
+            return $this->traceClient->insert(
+                $result,
+            );
+        } catch (\Throwable $e) {
+            trigger_error(
+                \sprintf('CloudTrace Exporter failed to flush spans: %s', (string) $e),
+                E_USER_WARNING,
+            );
 
-    public function forceFlush(?CancellationInterface $cancellation = null): bool
-    {
-        return true;
+            return false;
+        }
     }
 }

@@ -5,7 +5,7 @@ Provides OpenTelemetry PHP exporters for Google Cloud Platform [operation suite]
 
 ## Installation
 
-Available via composer as `affordablemobiles/opentelemetry-operations-php`.
+Available via composer as `affordablemobiles/open-telemetry-operations-php`.
 
 ## Usage
 
