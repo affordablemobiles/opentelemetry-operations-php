@@ -20,7 +20,6 @@ final class NormalizedSpanData implements SpanDataInterface
         private readonly SpanDataInterface $delegate,
         private readonly AttributesInterface $attributes,
         private readonly ResourceInfo $resource,
-        private readonly int $totalDroppedAttributes,
     ) {}
 
     public function getName(): string
@@ -101,11 +100,6 @@ final class NormalizedSpanData implements SpanDataInterface
     public function getStatus(): StatusDataInterface
     {
         return $this->delegate->getStatus();
-    }
-
-    public function getTotalDroppedAttributes(): int
-    {
-        return $this->totalDroppedAttributes;
     }
 
     public function getTotalDroppedEvents(): int

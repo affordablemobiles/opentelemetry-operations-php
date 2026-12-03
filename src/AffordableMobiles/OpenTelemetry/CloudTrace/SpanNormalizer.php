@@ -51,7 +51,6 @@ class SpanNormalizer
         $originalAttributes = $span->getAttributes();
         $attributesChanged  = false;
         $normalizedAttrs    = $originalAttributes;
-        $droppedAttributes  = $span->getTotalDroppedAttributes();
 
         if ($originalAttributes->has('stackTrace')) {
             $rawStackTrace = $originalAttributes->get('stackTrace');
@@ -104,7 +103,6 @@ class SpanNormalizer
             $span,
             $normalizedAttrs,
             $normalizedResource,
-            $droppedAttributes,
         );
     }
 

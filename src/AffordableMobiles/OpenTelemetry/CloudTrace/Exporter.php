@@ -154,17 +154,17 @@ class Exporter implements SpanExporterInterface
             if ([] === $currentChunk) {
                 $resourceAttrs   = $span->getResource()->getAttributes();
                 $scopeAttrs      = $span->getInstrumentationScope()->getAttributes();
-                $chunkAttributes = $resourceAttrs->count() + $scopeAttrs->count();
+                $chunkAttributes = $resourceAttrs->count()                       + $scopeAttrs->count();
                 $chunkBytes      = self::estimateAttributesBytes($resourceAttrs) + self::estimateAttributesBytes($scopeAttrs);
             } elseif (
                 ($chunkAttributes + $spanAttributes) > $this->maxChunkAttributes
-                || ($chunkBytes + $spanBytes) > $this->maxChunkBytes
+                || ($chunkBytes + $spanBytes)        > $this->maxChunkBytes
             ) {
                 $chunks[]        = $currentChunk;
                 $currentChunk    = [];
                 $resourceAttrs   = $span->getResource()->getAttributes();
                 $scopeAttrs      = $span->getInstrumentationScope()->getAttributes();
-                $chunkAttributes = $resourceAttrs->count() + $scopeAttrs->count();
+                $chunkAttributes = $resourceAttrs->count()                       + $scopeAttrs->count();
                 $chunkBytes      = self::estimateAttributesBytes($resourceAttrs) + self::estimateAttributesBytes($scopeAttrs);
             }
 

@@ -138,7 +138,6 @@ final class SpanConverterTest extends TestCase
         $span->method('getLinks')->willReturn([]);
         $span->method('getEvents')->willReturn([]);
         $span->method('getStatus')->willReturn(StatusData::unset());
-        $span->method('getTotalDroppedAttributes')->willReturn(0);
         $span->method('getTotalDroppedEvents')->willReturn(0);
         $span->method('getTotalDroppedLinks')->willReturn(0);
 
