@@ -4,50 +4,72 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\OpenTelemetry\CloudTrace;
 
-use Google\Cloud\Trace\Span as GoogleSpan;
-use Google\Cloud\Trace\Trace as GoogleTrace;
-use Google\Cloud\Trace\TraceClient as GoogleTraceClient;
+use OpenTelemetry\Contrib\Otlp\SpanExporter as OtlpSpanExporter;
 use OpenTelemetry\SDK\Common\Future\CancellationInterface;
 use OpenTelemetry\SDK\Common\Future\CompletedFuture;
 use OpenTelemetry\SDK\Common\Future\FutureInterface;
 use OpenTelemetry\SDK\Trace\SpanDataInterface;
 use OpenTelemetry\SDK\Trace\SpanExporterInterface;
+use Psr\Log\NullLogger;
 
+/**
+ * Buffers spans in memory during the request (supporting Laravel Debugbar's
+ * `Exporter::getSpans()` inspection and zero in-request HTTP calls when paired
+ * with `SimpleSpanProcessor`) and flushes a single OTLP batch to Google Cloud's
+ * `telemetry.googleapis.com` API on shutdown.
+ */
 class Exporter implements SpanExporterInterface
 {
-    private readonly SpanConverter $converter;
+    private static ?Exporter $instance = null;
+
+    private bool $running = true;
 
     /** @var list<SpanDataInterface> */
     private array $batch = [];
 
-    private static ?Exporter $instance = null;
+    private ?SpanExporterInterface $delegateExporter = null;
 
     public function __construct(
-        private readonly GoogleTraceClient $traceClient
+        SpanExporterInterface|AuthenticatedOtlpTransport $exporterOrTransport,
+        private readonly SpanNormalizer $normalizer = new SpanNormalizer(),
+        private readonly ?AuthenticatedOtlpTransport $transport = null,
     ) {
-        $this->converter = new SpanConverter();
+        if ($exporterOrTransport instanceof SpanExporterInterface) {
+            $this->delegateExporter = $exporterOrTransport;
+        } else {
+            $this->transport = $exporterOrTransport;
+        }
 
         self::$instance = $this;
     }
 
-    public static function getSpans(): array
-    {
-        return self::$instance?->batch ?? [];
-    }
-
+    /**
+     * @param iterable<SpanDataInterface> $batch
+     */
     public function export(iterable $batch, ?CancellationInterface $cancellation = null): FutureInterface
     {
-        foreach ($batch as $item) {
-            $this->batch[] = $item;
+        if (!$this->running) {
+            return new CompletedFuture(false);
         }
 
-        // FutureInterface<bool>
+        foreach ($batch as $span) {
+            $this->batch[] = $span;
+        }
+
         return new CompletedFuture(true);
     }
 
     public function shutdown(?CancellationInterface $cancellation = null): bool
     {
-        return $this->forceFlush($cancellation);
+        $this->running = false;
+
+        $flushed = $this->forceFlush($cancellation);
+
+        if (null !== $this->delegateExporter) {
+            $this->delegateExporter->shutdown($cancellation);
+        }
+
+        return $flushed;
     }
 
     public function forceFlush(?CancellationInterface $cancellation = null): bool
@@ -59,30 +81,26 @@ class Exporter implements SpanExporterInterface
         $spans       = $this->batch;
         $this->batch = [];
 
-        /**
-         * Create a new Trace object with blank metadata,
-         *  as projectId is inherited from the TraceClient and traceId should already be filled on the spans.
-         */
-        $result = new GoogleTrace(
-            projectId: '-',
-            traceId: '-',
-        );
-
-        /*
-         * Set the spans directly (almost) with setSpans,
-         *  so that the metadata isn't overwritten by the Trace object.
-         */
-        $result->setSpans(
-            array_map(
-                fn (SpanDataInterface $span): GoogleSpan => $this->converter->convertSpan($span),
-                $spans,
-            ),
-        );
-
         try {
-            return $this->traceClient->insert(
-                $result,
-            );
+            $normalizedSpans = $this->normalizer->normalizeBatch($spans);
+            $exporter        = $this->resolveDelegateExporter();
+            $ok              = (bool) $exporter->export($normalizedSpans, $cancellation)->await();
+
+            if (!$ok) {
+                $lastError = $this->transport?->getLastError();
+                $detail    = null !== $lastError
+                    ? (string) $lastError
+                    : 'OTLP SpanExporter returned false without throwing an exception.';
+
+                trigger_error(
+                    \sprintf('CloudTrace Exporter failed to flush spans: %s', $detail),
+                    E_USER_WARNING,
+                );
+
+                return false;
+            }
+
+            return true;
         } catch (\Throwable $e) {
             trigger_error(
                 \sprintf('CloudTrace Exporter failed to flush spans: %s', (string) $e),
@@ -91,5 +109,33 @@ class Exporter implements SpanExporterInterface
 
             return false;
         }
+    }
+
+    /**
+     * @return list<SpanDataInterface>
+     */
+    public static function getSpans(): array
+    {
+        return self::$instance?->batch ?? [];
+    }
+
+    private function resolveDelegateExporter(): SpanExporterInterface
+    {
+        if (null !== $this->delegateExporter) {
+            return $this->delegateExporter;
+        }
+
+        if (null === $this->transport) {
+            throw new \LogicException('Neither a SpanExporterInterface nor an AuthenticatedOtlpTransport was configured.');
+        }
+
+        $reflection = new \ReflectionClass(OtlpSpanExporter::class);
+        $paramCount = $reflection->getConstructor()?->getNumberOfParameters() ?? 1;
+
+        $this->delegateExporter = $paramCount >= 2
+            ? new OtlpSpanExporter($this->transport, new NullLogger())
+            : new OtlpSpanExporter($this->transport);
+
+        return $this->delegateExporter;
     }
 }

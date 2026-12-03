@@ -1,29 +1,32 @@
 {
     "name": "affordablemobiles/open-telemetry-operations-php",
-    "description": "Open-Telemetry Exporters for Google Cloud Operations Suite",
-    "license": "MIT",
+    "description": "Google Cloud Telemetry (OTLP) OpenTelemetry Exporter for PHP",
+    "type": "library",
+    "license": "GPL-2.0-or-later",
     "authors": [
         {
             "name": "Samuel Melrose",
-            "email": "sam.melrose@affordablemobiles.co.uk"
+            "email": "sam@infitialis.com"
         }
     ],
     "require": {
         "php": "^8.3",
-        "google/cloud-trace": "^1.0",
-        "google/common-protos": "^4.0",
+        "google/auth": "^1.28",
+        "google/protobuf": "^3.21 || ^4.0",
+        "nyholm/psr7": "^1.8",
+        "open-telemetry/exporter-otlp": "^1.0",
         "open-telemetry/sdk": "~1",
         "open-telemetry/sem-conv": "^1.0",
-        "symfony/http-client": "^7.0",
-        "nyholm/psr7": "^1.8"
+        "psr/log": "^1.1 || ^2.0 || ^3.0",
+        "symfony/http-client": "^6.4 || ^7.0"
     },
     "require-dev": {
-        "friendsofphp/php-cs-fixer": "^3.52",
-        "phpunit/phpunit": "^10.5|^11.5"
+        "friendsofphp/php-cs-fixer": "^3.64",
+        "phpunit/phpunit": "^10.5 || ^11.5"
     },
     "autoload": {
         "psr-4": {
-            "AffordableMobiles\\OpenTelemetry\\": "src/AffordableMobiles/OpenTelemetry/"
+            "AffordableMobiles\\OpenTelemetry\\": "src/AffordableMobiles/OpenTelemetry"
         }
     },
     "autoload-dev": {

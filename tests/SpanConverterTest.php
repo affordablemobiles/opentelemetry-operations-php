@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\OpenTelemetry\Tests;
 
-use AffordableMobiles\OpenTelemetry\CloudTrace\SpanConverter;
+use AffordableMobiles\OpenTelemetry\CloudTrace\SpanNormalizer;
 use OpenTelemetry\API\Trace\SpanContext;
+use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\SDK\Common\Attribute\Attributes;
 use OpenTelemetry\SDK\Common\Instrumentation\InstrumentationScope;
 use OpenTelemetry\SDK\Resource\ResourceInfo;
@@ -16,157 +17,130 @@ use PHPUnit\Framework\TestCase;
 
 final class SpanConverterTest extends TestCase
 {
-    public function testNanoEpochToZuluZeroPadsMicrosecondsAndNanoseconds(): void
+    public function testNormalizerExtractsFull64KiBCodeAttributesAndRemovesRawStackTrace(): void
     {
-        $converter = new SpanConverter();
-
-        // .005432005s (5,432 microseconds + 5 nanoseconds)
-        $spanData = $this->createSpanData(
-            startNanos: 1793190422005432005,
-            endNanos: 1793190422000000000,
-        );
-
-        $googleSpan = $converter->convertSpan($spanData);
-        $info       = $googleSpan->info();
-
-        self::assertSame('2026-10-28T12:27:02.005432005Z', $info['startTime']);
-        self::assertSame('2026-10-28T12:27:02.000000000Z', $info['endTime']);
-    }
-
-    public function testConvertSpanMapsModernSemConvHttpAttributes(): void
-    {
-        $converter = new SpanConverter();
-
-        $spanData = $this->createSpanData(
-            attributes: [
-                TraceAttributes::URL_SCHEME                => 'https',
-                TraceAttributes::HTTP_REQUEST_METHOD       => 'POST',
-                TraceAttributes::HTTP_REQUEST_BODY_SIZE    => 512,
-                TraceAttributes::HTTP_RESPONSE_BODY_SIZE   => 2048,
-                TraceAttributes::HTTP_ROUTE                => '/checkout/submit',
-                TraceAttributes::HTTP_RESPONSE_STATUS_CODE => 200,
-                TraceAttributes::URL_FULL                  => 'https://www.affordablemobiles.co.uk/checkout/submit',
-                TraceAttributes::USER_AGENT_ORIGINAL       => 'Mozilla/5.0',
-                TraceAttributes::SERVER_ADDRESS            => 'www.affordablemobiles.co.uk',
-            ],
-        );
-
-        $googleSpan = $converter->convertSpan($spanData);
-        $info       = $googleSpan->info();
-        $attrs      = $info['attributes']['attributeMap'] ?? [];
-
-        self::assertSame('https', $attrs['/http/client_protocol']['stringValue']['value'] ?? null);
-        self::assertSame('POST', $attrs['/http/method']['stringValue']['value'] ?? null);
-        self::assertSame('512', $attrs['/http/request/size']['stringValue']['value'] ?? null);
-        self::assertSame('2048', $attrs['/http/response/size']['stringValue']['value'] ?? null);
-        self::assertSame('/checkout/submit', $attrs['/http/route']['stringValue']['value'] ?? null);
-        self::assertSame('200', $attrs['/http/status_code']['stringValue']['value'] ?? null);
-        self::assertSame('https://www.affordablemobiles.co.uk/checkout/submit', $attrs['/http/url']['stringValue']['value'] ?? null);
-        self::assertSame('Mozilla/5.0', $attrs['/http/user_agent']['stringValue']['value'] ?? null);
-        self::assertSame('www.affordablemobiles.co.uk', $attrs['/http/host']['stringValue']['value'] ?? null);
-    }
-
-    public function testConvertSpanExtractsCodeAttributesFromSerializedStackTrace(): void
-    {
-        $converter = new SpanConverter();
-
-        $fakeBacktrace = [
+        $frames = [
             [
-                'file'     => '/workspace/vendor/affordablemobiles/g-serverless-support-laravel/src/AffordableMobiles/GServerlessSupportLaravel/Trace/Instrumentation/SimpleSpan.php',
-                'line'     => 28,
-                'function' => 'debug_backtrace',
+                'file'     => '/workspace/src/Trace/Instrumentation/Guzzle/GuzzleInstrumentation.php',
+                'line'     => 44,
+                'class'    => 'AffordableMobiles\GServerlessSupportLaravel\Trace\Instrumentation\Guzzle\GuzzleInstrumentation',
+                'type'     => '::',
+                'function' => 'pre',
             ],
             [
-                'file'     => '/workspace/vendor/laravel/framework/src/Illuminate/Database/Connection.php',
-                'line'     => 580,
-                'function' => 'select',
-                'class'    => 'Illuminate\\Database\\Connection',
+                'file'     => '/workspace/vendor/guzzlehttp/guzzle/src/Client.php',
+                'line'     => 189,
+                'class'    => 'GuzzleHttp\Client',
                 'type'     => '->',
+                'function' => 'transfer',
             ],
             [
-                'file'     => '/workspace/app/Repositories/HandsetRepository.php',
-                'line'     => 74,
-                'function' => 'get',
-                'class'    => 'Illuminate\\Database\\Query\\Builder',
+                'file'     => '/workspace/app/Services/OrderService.php',
+                'line'     => 142,
+                'class'    => 'GuzzleHttp\Client',
                 'type'     => '->',
+                'function' => 'request',
             ],
             [
-                'file'     => '/workspace/app/Http/Controllers/HandsetController.php',
-                'line'     => 31,
-                'function' => 'findActiveHandsets',
-                'class'    => 'App\\Repositories\\HandsetRepository',
+                'file'     => '/workspace/app/Http/Controllers/CheckoutController.php',
+                'line'     => 88,
+                'class'    => 'App\Services\OrderService',
                 'type'     => '->',
+                'function' => 'submitOrder',
             ],
         ];
 
-        $spanData = $this->createSpanData(
+        // Pad extra frames to exceed the legacy 256-byte Stackdriver limit and verify >256B preservation on OTLP
+        for ($i = 0; $i < 15; ++$i) {
+            $frames[] = [
+                'file'     => '/workspace/app/Pipeline/MiddlewareStage'.$i.'.php',
+                'line'     => 20 + $i,
+                'class'    => 'App\Pipeline\MiddlewareStage'.$i,
+                'type'     => '->',
+                'function' => 'handle',
+            ];
+        }
+
+        $span = $this->buildSpan(
             attributes: [
-                'stackTrace' => serialize($fakeBacktrace),
+                'http.request.method' => 'POST',
+                'stackTrace'          => serialize($frames),
+            ],
+            resourceAttributes: [
+                'service.name' => 'unknown_service:php',
             ],
         );
 
-        $googleSpan = $converter->convertSpan($spanData);
-        $info       = $googleSpan->info();
-        $attrs      = $info['attributes']['attributeMap'] ?? [];
+        $_SERVER['GAE_SERVICE'] = 'checkout-service';
 
-        self::assertArrayNotHasKey('stackTrace', $info);
-        self::assertSame('/workspace/app/Repositories/HandsetRepository.php', $attrs[TraceAttributes::CODE_FILEPATH]['stringValue']['value'] ?? null);
-        self::assertSame('74', $attrs[TraceAttributes::CODE_LINENO]['stringValue']['value'] ?? null);
-        self::assertSame('findActiveHandsets', $attrs[TraceAttributes::CODE_FUNCTION]['stringValue']['value'] ?? null);
-        self::assertSame('App\\Repositories\\HandsetRepository', $attrs[TraceAttributes::CODE_NAMESPACE]['stringValue']['value'] ?? null);
-        self::assertStringContainsString('#1 /workspace/app/Repositories/HandsetRepository.php(74): Illuminate\\Database\\Query\\Builder->get()', $attrs[TraceAttributes::CODE_STACKTRACE]['stringValue']['value'] ?? '');
+        try {
+            $normalizer = new SpanNormalizer('universal-checkout-development');
+            $normalized = $normalizer->normalize($span);
+        } finally {
+            unset($_SERVER['GAE_SERVICE']);
+        }
+
+        $attrs = $normalized->getAttributes();
+        self::assertFalse($attrs->has('stackTrace'), 'Raw serialized stackTrace must be stripped before OTLP export.');
+        self::assertSame('POST', $attrs->get('http.request.method'));
+        self::assertSame('/workspace/app/Services/OrderService.php', $attrs->get(TraceAttributes::CODE_FILEPATH));
+        self::assertSame(142, $attrs->get(TraceAttributes::CODE_LINENO));
+        self::assertSame('submitOrder', $attrs->get(TraceAttributes::CODE_FUNCTION));
+        self::assertSame('App\Services\OrderService', $attrs->get(TraceAttributes::CODE_NAMESPACE));
+
+        $formattedTrace = $attrs->get(TraceAttributes::CODE_STACKTRACE);
+        self::assertIsString($formattedTrace);
+        self::assertGreaterThan(500, \strlen($formattedTrace), 'OTLP stacktrace must not be truncated at 256 bytes.');
+        self::assertStringNotContainsString('GuzzleInstrumentation', $formattedTrace);
+        self::assertStringStartsWith('#0 /workspace/vendor/guzzlehttp/guzzle/src/Client.php(189):', $formattedTrace);
+
+        $resAttrs = $normalized->getResource()->getAttributes();
+        self::assertSame('universal-checkout-development', $resAttrs->get('gcp.project_id'));
+        self::assertSame('checkout-service', $resAttrs->get('service.name'));
     }
 
-    public function testConvertSpanSanitisesDroppedCountsToStrings(): void
+    public function testNormalizerReturnsSameSpanInstanceWhenNoChangesNeeded(): void
     {
-        $converter = new SpanConverter();
-
-        $spanData = $this->createSpanData(
-            attributes: [
-                'bool.true'  => true,
-                'bool.false' => false,
-                'list.items' => ['one', 'two', 'three'],
+        $span = $this->buildSpan(
+            attributes: ['db.statement' => 'SELECT 1'],
+            resourceAttributes: [
+                'gcp.project_id' => 'a1comms-frontend-development',
+                'service.name'   => 'default',
             ],
-            droppedEvents: 3,
-            droppedLinks: 2,
         );
 
-        $googleSpan = $converter->convertSpan($spanData);
-        $info       = $googleSpan->info();
-        $attrs      = $info['attributes']['attributeMap'] ?? [];
-
-        self::assertSame('3', $attrs[SpanConverter::KEY_DROPPED_EVENTS_COUNT]['stringValue']['value'] ?? null);
-        self::assertSame('2', $attrs[SpanConverter::KEY_DROPPED_LINKS_COUNT]['stringValue']['value'] ?? null);
-        self::assertSame('true', $attrs['bool.true']['stringValue']['value'] ?? null);
-        self::assertSame('false', $attrs['bool.false']['stringValue']['value'] ?? null);
-        self::assertSame('one,two,three', $attrs['list.items']['stringValue']['value'] ?? null);
+        $normalizer = new SpanNormalizer('a1comms-frontend-development');
+        self::assertSame($span, $normalizer->normalize($span));
     }
 
     /**
      * @param array<string, mixed> $attributes
+     * @param array<string, mixed> $resourceAttributes
      */
-    private function createSpanData(
-        int $startNanos = 1793190422005432005,
-        int $endNanos = 1793190422105432005,
-        array $attributes = [],
-        int $droppedEvents = 0,
-        int $droppedLinks = 0,
-    ): SpanDataInterface {
+    private function buildSpan(array $attributes, array $resourceAttributes): SpanDataInterface
+    {
         $span = $this->createMock(SpanDataInterface::class);
-        $span->method('getTraceId')->willReturn('fd67a05fb757fec062ea19630102d8e6');
-        $span->method('getSpanId')->willReturn('1234567890abcdef');
-        $span->method('getName')->willReturn('test-span');
-        $span->method('getStartEpochNanos')->willReturn($startNanos);
-        $span->method('getEndEpochNanos')->willReturn($endNanos);
+        $ctx  = SpanContext::create('0af7651916cd43dd8448eb211c80319c', 'b7ad6b7169203331');
+
+        $span->method('getName')->willReturn('GuzzleHttp/request');
+        $span->method('getKind')->willReturn(SpanKind::KIND_CLIENT);
+        $span->method('getContext')->willReturn($ctx);
         $span->method('getParentContext')->willReturn(SpanContext::getInvalid());
-        $span->method('getStatus')->willReturn(StatusData::ok());
-        $span->method('getInstrumentationScope')->willReturn(new InstrumentationScope('test-scope', '1.0.0', null, Attributes::create([])));
+        $span->method('getParentSpanId')->willReturn('');
+        $span->method('getSpanId')->willReturn('b7ad6b7169203331');
+        $span->method('getTraceId')->willReturn('0af7651916cd43dd8448eb211c80319c');
+        $span->method('hasEnded')->willReturn(true);
+        $span->method('getStartEpochNanos')->willReturn(1793190422005432005);
+        $span->method('getEndEpochNanos')->willReturn(1793190422105432005);
+        $span->method('getInstrumentationScope')->willReturn(new InstrumentationScope('test', '1.0.0', null, Attributes::create([])));
+        $span->method('getResource')->willReturn(ResourceInfo::create(Attributes::create($resourceAttributes)));
         $span->method('getAttributes')->willReturn(Attributes::create($attributes));
-        $span->method('getResource')->willReturn(ResourceInfo::emptyResource());
-        $span->method('getEvents')->willReturn([]);
         $span->method('getLinks')->willReturn([]);
-        $span->method('getTotalDroppedEvents')->willReturn($droppedEvents);
-        $span->method('getTotalDroppedLinks')->willReturn($droppedLinks);
+        $span->method('getEvents')->willReturn([]);
+        $span->method('getStatus')->willReturn(StatusData::unset());
+        $span->method('getTotalDroppedAttributes')->willReturn(0);
+        $span->method('getTotalDroppedEvents')->willReturn(0);
+        $span->method('getTotalDroppedLinks')->willReturn(0);
 
         return $span;
     }

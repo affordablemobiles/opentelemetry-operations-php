@@ -10,11 +10,11 @@ use PHPUnit\Framework\TestCase;
 
 final class SpanExporterFactoryTest extends TestCase
 {
-    public function testCreateReturnsExporterInstance(): void
+    public function testCreateReturnsExporterWithoutContactingMetadataServer(): void
     {
-        $factory  = new SpanExporterFactory();
-        $exporter = $factory->create();
+        $exporter = (new SpanExporterFactory())->create();
 
         self::assertInstanceOf(Exporter::class, $exporter);
+        self::assertTrue($exporter->shutdown());
     }
 }
