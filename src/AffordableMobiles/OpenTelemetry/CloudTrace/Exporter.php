@@ -11,7 +11,8 @@ use OpenTelemetry\SDK\Common\Future\CompletedFuture;
 use OpenTelemetry\SDK\Common\Future\FutureInterface;
 use OpenTelemetry\SDK\Trace\SpanDataInterface;
 use OpenTelemetry\SDK\Trace\SpanExporterInterface;
-use Psr\Log\NullLogger;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LogLevel;
 
 /**
  * Buffers spans in memory during the request (supporting Laravel Debugbar's
@@ -42,6 +43,7 @@ class Exporter implements SpanExporterInterface
         ?AuthenticatedOtlpTransport $transport = null,
         private readonly int $maxChunkAttributes = self::MAX_CHUNK_ATTRIBUTES,
         private readonly int $maxChunkBytes = self::MAX_CHUNK_BYTES,
+        private readonly ?\Closure $errorReporter = null,
     ) {
         if ($exporterOrTransport instanceof SpanExporterInterface) {
             $this->delegateExporter = $exporterOrTransport;
@@ -107,18 +109,18 @@ class Exporter implements SpanExporterInterface
                         ? (string) $lastError
                         : 'OTLP SpanExporter returned false without throwing an exception.';
 
-                    trigger_error(
+                    $this->reportWarning(
                         \sprintf('CloudTrace Exporter failed to flush spans: %s', $detail),
-                        E_USER_WARNING,
+                        $lastError,
                     );
                 }
             }
 
             return $allSucceeded;
         } catch (\Throwable $e) {
-            trigger_error(
+            $this->reportWarning(
                 \sprintf('CloudTrace Exporter failed to flush spans: %s', (string) $e),
-                E_USER_WARNING,
+                $e,
             );
 
             return false;
@@ -133,9 +135,37 @@ class Exporter implements SpanExporterInterface
         return self::$instance?->batch ?? [];
     }
 
+    private function reportWarning(string $message, ?\Throwable $exception = null): void
+    {
+        if (null !== $this->errorReporter) {
+            try {
+                ($this->errorReporter)($message, $exception);
+
+                return;
+            } catch (\Throwable) {
+            }
+        }
+
+        try {
+            trigger_error($message, E_USER_WARNING);
+        } catch (\Throwable $convertedException) {
+            if (\function_exists('report')) {
+                try {
+                    report($convertedException);
+
+                    return;
+                } catch (\Throwable) {
+                }
+            }
+
+            error_log($message);
+        }
+    }
+
     /**
      * Splits normalized spans into chunks staying safely below Google Cloud Telemetry API's
-     * 8,192 attributes-per-ResourceSpans limit and 4 MiB OTLP payload limit.
+     * 8,192 attributes-per-ResourceSpans limit and 4 MiB OTLP payload limit, accounting for
+     * multiple InstrumentationScopes or ResourceInfo objects within a single batch.
      *
      * @param list<SpanDataInterface> $spans
      *
@@ -147,30 +177,61 @@ class Exporter implements SpanExporterInterface
         $currentChunk    = [];
         $chunkAttributes = 0;
         $chunkBytes      = 0;
+        $seenResources   = [];
+        $seenScopes      = [];
 
         foreach ($spans as $span) {
             [$spanAttributes, $spanBytes] = self::estimateSpanCost($span);
 
-            if ([] === $currentChunk) {
-                $resourceAttrs   = $span->getResource()->getAttributes();
-                $scopeAttrs      = $span->getInstrumentationScope()->getAttributes();
-                $chunkAttributes = $resourceAttrs->count()                       + $scopeAttrs->count();
-                $chunkBytes      = self::estimateAttributesBytes($resourceAttrs) + self::estimateAttributesBytes($scopeAttrs);
-            } elseif (
-                ($chunkAttributes + $spanAttributes) > $this->maxChunkAttributes
-                || ($chunkBytes + $spanBytes)        > $this->maxChunkBytes
+            $resource   = $span->getResource();
+            $scope      = $span->getInstrumentationScope();
+            $resourceId = spl_object_id($resource);
+            $scopeId    = spl_object_id($scope);
+
+            $addedResourceAttrs = 0;
+            $addedResourceBytes = 0;
+            if (!isset($seenResources[$resourceId])) {
+                $resourceAttrs      = $resource->getAttributes();
+                $addedResourceAttrs = $resourceAttrs->count();
+                $addedResourceBytes = self::estimateAttributesBytes($resourceAttrs);
+            }
+
+            $addedScopeAttrs = 0;
+            $addedScopeBytes = 0;
+            if (!isset($seenScopes[$scopeId])) {
+                $scopeAttrs      = $scope->getAttributes();
+                $addedScopeAttrs = $scopeAttrs->count();
+                $addedScopeBytes = self::estimateAttributesBytes($scopeAttrs);
+            }
+
+            $deltaAttributes = $spanAttributes + $addedResourceAttrs + $addedScopeAttrs;
+            $deltaBytes      = $spanBytes      + $addedResourceBytes + $addedScopeBytes;
+
+            if (
+                [] !== $currentChunk
+                && (
+                    ($chunkAttributes + $deltaAttributes) > $this->maxChunkAttributes
+                    || ($chunkBytes + $deltaBytes)        > $this->maxChunkBytes
+                )
             ) {
                 $chunks[]        = $currentChunk;
                 $currentChunk    = [];
-                $resourceAttrs   = $span->getResource()->getAttributes();
-                $scopeAttrs      = $span->getInstrumentationScope()->getAttributes();
-                $chunkAttributes = $resourceAttrs->count()                       + $scopeAttrs->count();
-                $chunkBytes      = self::estimateAttributesBytes($resourceAttrs) + self::estimateAttributesBytes($scopeAttrs);
+                $chunkAttributes = 0;
+                $chunkBytes      = 0;
+                $seenResources   = [];
+                $seenScopes      = [];
+
+                $resourceAttrs   = $resource->getAttributes();
+                $scopeAttrs      = $scope->getAttributes();
+                $deltaAttributes = $spanAttributes                       + $resourceAttrs->count() + $scopeAttrs->count();
+                $deltaBytes      = $spanBytes                            + self::estimateAttributesBytes($resourceAttrs) + self::estimateAttributesBytes($scopeAttrs);
             }
 
-            $currentChunk[]   = $span;
-            $chunkAttributes += $spanAttributes;
-            $chunkBytes      += $spanBytes;
+            $seenResources[$resourceId] = true;
+            $seenScopes[$scopeId]       = true;
+            $currentChunk[]             = $span;
+            $chunkAttributes += $deltaAttributes;
+            $chunkBytes      += $deltaBytes;
         }
 
         if ([] !== $currentChunk) {
@@ -237,9 +298,40 @@ class Exporter implements SpanExporterInterface
         $reflection = new \ReflectionClass(OtlpSpanExporter::class);
         $paramCount = $reflection->getConstructor()?->getNumberOfParameters() ?? 1;
 
-        $this->delegateExporter = $paramCount >= 2
-            ? new OtlpSpanExporter($this->transport, new NullLogger())
-            : new OtlpSpanExporter($this->transport);
+        if ($paramCount >= 2) {
+            $partialSuccessLogger = new class(function (string $message, ?\Throwable $exception): void {
+                $this->reportWarning($message, $exception);
+            }) extends AbstractLogger {
+                public function __construct(private readonly \Closure $onWarning) {}
+
+                public function log($level, string|\Stringable $message, array $context = []): void
+                {
+                    if (LogLevel::WARNING !== (string) $level) {
+                        return;
+                    }
+
+                    $parts = [(string) $message];
+                    foreach ($context as $k => $v) {
+                        if (\is_scalar($v)) {
+                            $parts[] = \sprintf('%s=%s', (string) $k, (string) $v);
+                        }
+                    }
+
+                    $exception = ($context['exception'] ?? null) instanceof \Throwable
+                        ? $context['exception']
+                        : null;
+
+                    ($this->onWarning)(
+                        \sprintf('CloudTrace Exporter warning: %s', implode(', ', $parts)),
+                        $exception,
+                    );
+                }
+            };
+
+            $this->delegateExporter = new OtlpSpanExporter($this->transport, $partialSuccessLogger);
+        } else {
+            $this->delegateExporter = new OtlpSpanExporter($this->transport);
+        }
 
         return $this->delegateExporter;
     }

@@ -50,7 +50,6 @@ final class SpanConverterTest extends TestCase
             ],
         ];
 
-        // Pad extra frames to exceed the legacy 256-byte Stackdriver limit and verify >256B preservation on OTLP
         for ($i = 0; $i < 15; ++$i) {
             $frames[] = [
                 'file'     => '/workspace/app/Pipeline/MiddlewareStage'.$i.'.php',
@@ -97,6 +96,40 @@ final class SpanConverterTest extends TestCase
         $resAttrs = $normalized->getResource()->getAttributes();
         self::assertSame('universal-checkout-development', $resAttrs->get('gcp.project_id'));
         self::assertSame('checkout-service', $resAttrs->get('service.name'));
+    }
+
+    public function testTruncatesOversizedMultibyteUtf8SqlAndKeyWithoutSplittingCodepoints(): void
+    {
+        // Place a 3-byte UTF-8 Euro sign ('€' = \xE2\x82\xAC) straddling byte index 65,532 (65530..65532)
+        $oversizedSql = str_repeat('A', 65530).'€'.str_repeat('Z', 100);
+        $oversizedKey = str_repeat('k', 510).'£extra';
+
+        $span = $this->buildSpan(
+            attributes: [
+                'db.statement' => $oversizedSql,
+                $oversizedKey  => 'ok',
+            ],
+            resourceAttributes: [
+                'gcp.project_id' => 'a1comms-frontend-development',
+                'service.name'   => 'default',
+            ],
+        );
+
+        $normalizer = new SpanNormalizer('a1comms-frontend-development');
+        $normalized = $normalizer->normalize($span);
+        $attrs      = $normalized->getAttributes()->toArray();
+
+        $truncatedSql = $attrs['db.statement'];
+        self::assertIsString($truncatedSql);
+        self::assertLessThanOrEqual(65532, \strlen($truncatedSql));
+        self::assertSame(1, preg_match('//u', $truncatedSql), 'Truncated UTF-8 string must remain valid UTF-8 for Protobuf.');
+        self::assertSame(65530, \strlen($truncatedSql), '3-byte € straddling 65,532 must be cleanly omitted rather than split.');
+
+        $keys = array_keys($attrs);
+        foreach ($keys as $key) {
+            self::assertLessThanOrEqual(512, \strlen((string) $key));
+            self::assertSame(1, preg_match('//u', (string) $key));
+        }
     }
 
     public function testNormalizerReturnsSameSpanInstanceWhenNoChangesNeeded(): void

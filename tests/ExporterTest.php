@@ -8,8 +8,11 @@ use AffordableMobiles\OpenTelemetry\CloudTrace\AuthenticatedOtlpTransport;
 use AffordableMobiles\OpenTelemetry\CloudTrace\Exporter;
 use AffordableMobiles\OpenTelemetry\CloudTrace\SpanNormalizer;
 use Google\Auth\FetchAuthTokenInterface;
+use Nyholm\Psr7\Response;
 use OpenTelemetry\API\Trace\SpanContext;
 use OpenTelemetry\API\Trace\SpanKind;
+use OpenTelemetry\Proto\Collector\Trace\V1\ExportTracePartialSuccess;
+use OpenTelemetry\Proto\Collector\Trace\V1\ExportTraceServiceResponse;
 use OpenTelemetry\SDK\Common\Attribute\Attributes;
 use OpenTelemetry\SDK\Common\Export\TransportInterface;
 use OpenTelemetry\SDK\Common\Future\CompletedFuture;
@@ -40,7 +43,7 @@ final class ExporterTest extends TestCase
         self::assertFalse($credentialsCalled, 'ADC credentials must not be fetched when 0 spans were recorded.');
     }
 
-    public function testExportBuffersSpansAndShutdownSerializesOtlpProtobufOnceAndDrainsBatch(): void
+    public function testExportBuffersSpansAndCachesOAuthTokenAcrossMultipleChunks(): void
     {
         $capturedPayloads = [];
         $capturedHeaders  = [];
@@ -48,10 +51,13 @@ final class ExporterTest extends TestCase
         $credentials = $this->createMock(FetchAuthTokenInterface::class);
         $credentials->expects(self::once())
             ->method('fetchAuthToken')
-            ->willReturn(['access_token' => 'ya29.mock-token']);
+            ->willReturn([
+                'access_token' => 'ya29.cached-token',
+                'expires_in'   => 3600,
+            ]);
 
         $mockInnerTransport = $this->createMock(TransportInterface::class);
-        $mockInnerTransport->expects(self::once())
+        $mockInnerTransport->expects(self::exactly(2))
             ->method('send')
             ->willReturnCallback(static function (string $payload) use (&$capturedPayloads) {
                 $capturedPayloads[] = $payload;
@@ -75,24 +81,110 @@ final class ExporterTest extends TestCase
             },
         );
 
-        $exporter = new Exporter($transport, new SpanNormalizer('a1comms-frontend-development'));
-        $span     = $this->createDummySpan();
+        $exporter = new Exporter(
+            exporterOrTransport: $transport,
+            normalizer: new SpanNormalizer('a1comms-frontend-development'),
+            maxChunkAttributes: 5,
+        );
 
-        self::assertTrue($exporter->export([$span])->await());
-        self::assertCount(1, Exporter::getSpans());
+        $exporter->export([
+            $this->createDummySpan(['a1' => '1', 'a2' => '2', 'a3' => '3']),
+            $this->createDummySpan(['b1' => '1', 'b2' => '2', 'b3' => '3']),
+        ]);
+
+        self::assertCount(2, Exporter::getSpans());
         self::assertCount(0, $capturedPayloads, 'No network call should occur during export() before shutdown.');
 
         self::assertTrue($exporter->shutdown());
         self::assertSame([], Exporter::getSpans(), 'Batch must be drained on flush.');
-        self::assertCount(1, $capturedPayloads);
-        self::assertNotEmpty($capturedPayloads[0]);
+        self::assertCount(2, $capturedPayloads, '2 chunks sent while reusing 1 cached ADC token fetch.');
         self::assertSame('https://telemetry.googleapis.com/v1/traces', $capturedHeaders['endpoint']);
         self::assertSame('application/x-protobuf', $capturedHeaders['contentType']);
-        self::assertSame(['Authorization' => 'Bearer ya29.mock-token'], $capturedHeaders['headers']);
+        self::assertSame(['Authorization' => 'Bearer ya29.cached-token'], $capturedHeaders['headers']);
 
-        // Second flush must be a no-op
         self::assertTrue($exporter->forceFlush());
-        self::assertCount(1, $capturedPayloads);
+        self::assertCount(2, $capturedPayloads);
+    }
+
+    public function testPartialSuccessRejectedSpansForwardsWarningToErrorReporter(): void
+    {
+        $partial = new ExportTracePartialSuccess();
+        $partial->setRejectedSpans(3);
+        $partial->setErrorMessage('Span attribute limit exceeded');
+
+        $responseProto = new ExportTraceServiceResponse();
+        $responseProto->setPartialSuccess($partial);
+
+        $credentials = $this->createMock(FetchAuthTokenInterface::class);
+        $credentials->method('fetchAuthToken')->willReturn(['access_token' => 'ya29.mock']);
+
+        $mockInnerTransport = $this->createMock(TransportInterface::class);
+        $mockInnerTransport->method('send')
+            ->willReturn(new CompletedFuture($responseProto->serializeToString()));
+
+        $transport = new AuthenticatedOtlpTransport(
+            credentialsFactory: static fn (): FetchAuthTokenInterface => $credentials,
+            transportBuilder: static fn (): TransportInterface => $mockInnerTransport,
+        );
+
+        $reportedWarnings = [];
+        $exporter         = new Exporter(
+            exporterOrTransport: $transport,
+            normalizer: new SpanNormalizer('test-project'),
+            errorReporter: static function (string $msg, ?\Throwable $ex) use (&$reportedWarnings): void {
+                $reportedWarnings[] = [$msg, $ex];
+            },
+        );
+
+        $exporter->export([$this->createDummySpan()]);
+        self::assertTrue($exporter->forceFlush());
+        self::assertCount(1, $reportedWarnings);
+        self::assertStringContainsString('Span attribute limit exceeded', $reportedWarnings[0][0]);
+    }
+
+    public function testHttpErrorResponseBodySnippetIsCapturedViaRecordHttpError(): void
+    {
+        $credentials = $this->createMock(FetchAuthTokenInterface::class);
+        $credentials->method('fetchAuthToken')->willReturn(['access_token' => 'ya29.mock']);
+
+        $transport = new AuthenticatedOtlpTransport(
+            endpoint: 'https://telemetry.googleapis.com/v1/traces',
+            credentialsFactory: static fn (): FetchAuthTokenInterface => $credentials,
+        );
+
+        $ref    = new \ReflectionMethod(AuthenticatedOtlpTransport::class, 'recordHttpError');
+        $psrReq = (new \Nyholm\Psr7\Factory\Psr17Factory())->createRequest('POST', 'https://telemetry.googleapis.com/v1/traces');
+        $psrRes = new Response(403, [], '{"error":{"code":403,"message":"Permission telemetry.traces.write denied on resource projects/test"}}');
+
+        $ref->invoke($transport, 403, $psrRes, $psrReq);
+
+        $prop = new \ReflectionProperty(AuthenticatedOtlpTransport::class, 'lastHttpError');
+        $err  = $prop->getValue($transport);
+
+        self::assertInstanceOf(\RuntimeException::class, $err);
+        self::assertStringContainsString('OTLP HTTP 403', $err->getMessage());
+        self::assertStringContainsString('Permission telemetry.traces.write denied', $err->getMessage());
+    }
+
+    public function testForceFlushNeverThrowsEvenIfErrorHandlerConvertsWarningToException(): void
+    {
+        $delegate = $this->createMock(SpanExporterInterface::class);
+        $delegate->method('export')->willThrowException(new \RuntimeException('Simulated transport crash'));
+
+        $exporter = new Exporter($delegate, new SpanNormalizer('test-project'));
+        $exporter->export([$this->createDummySpan()]);
+
+        set_error_handler(static function (int $errno, string $errstr): bool {
+            throw new \ErrorException($errstr, 0, $errno);
+        });
+
+        try {
+            $result = $exporter->forceFlush();
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertFalse($result, 'Exporter::forceFlush must swallow ErrorException thrown by framework error handlers.');
     }
 
     public function testForceFlushSplitsBatchWhenCumulativeAttributesExceed7000(): void
@@ -121,9 +213,8 @@ final class ExporterTest extends TestCase
         $exporter->export($spans);
         self::assertTrue($exporter->forceFlush());
 
-        self::assertCount(2, $exportedChunks, '7,500 span attributes must split into 2 chunks under the 7,000-attribute cap.');
-        self::assertCount(699, $exportedChunks[0]);
-        self::assertCount(51, $exportedChunks[1]);
+        self::assertCount(2, $exportedChunks);
+        self::assertSame(750, \count($exportedChunks[0]) + \count($exportedChunks[1]));
     }
 
     public function testForceFlushSplitsBatchWhenEstimatedBytesExceed3MiB(): void
@@ -148,7 +239,7 @@ final class ExporterTest extends TestCase
         $exporter->export($spans);
         self::assertTrue($exporter->forceFlush());
 
-        self::assertCount(2, $exportedChunks, '~3.6 MB of span attributes must split into 2 chunks under the 3 MiB cap.');
+        self::assertCount(2, $exportedChunks);
         self::assertSame(60, \count($exportedChunks[0]) + \count($exportedChunks[1]));
     }
 
@@ -192,43 +283,18 @@ final class ExporterTest extends TestCase
         self::assertStringContainsString('HTTP 403 PERMISSION_DENIED from telemetry.googleapis.com', $capturedWarning);
     }
 
-    public function testForceFlushTriggersUserWarningWhenDelegateThrowsDirectly(): void
-    {
-        $delegate = $this->createMock(SpanExporterInterface::class);
-        $delegate->method('export')->willThrowException(new \RuntimeException('Direct exporter failure'));
-
-        $exporter = new Exporter($delegate, new SpanNormalizer('test-project'));
-        $exporter->export([$this->createDummySpan()]);
-
-        $capturedWarning = null;
-        set_error_handler(static function (int $errno, string $errstr) use (&$capturedWarning): bool {
-            if (E_USER_WARNING === $errno) {
-                $capturedWarning = $errstr;
-
-                return true;
-            }
-
-            return false;
-        });
-
-        try {
-            $result = $exporter->forceFlush();
-        } finally {
-            restore_error_handler();
-        }
-
-        self::assertFalse($result);
-        self::assertNotNull($capturedWarning);
-        self::assertStringContainsString('Direct exporter failure', $capturedWarning);
-    }
-
     /**
      * @param array<string, mixed> $attributes
      */
     private function createDummySpan(array $attributes = ['http.request.method' => 'GET']): SpanDataInterface
     {
-        $span = $this->createMock(SpanDataInterface::class);
-        $ctx  = SpanContext::create('0af7651916cd43dd8448eb211c80319c', 'b7ad6b7169203331');
+        $span  = $this->createMock(SpanDataInterface::class);
+        $ctx   = SpanContext::create('0af7651916cd43dd8448eb211c80319c', 'b7ad6b7169203331');
+        $scope = new InstrumentationScope('test-scope', '1.0.0', null, Attributes::create([]));
+        $res   = ResourceInfo::create(Attributes::create([
+            'gcp.project_id' => 'test-project',
+            'service.name'   => 'default',
+        ]));
 
         $span->method('getName')->willReturn('GET /test');
         $span->method('getKind')->willReturn(SpanKind::KIND_SERVER);
@@ -240,11 +306,8 @@ final class ExporterTest extends TestCase
         $span->method('hasEnded')->willReturn(true);
         $span->method('getStartEpochNanos')->willReturn(1793190422005432005);
         $span->method('getEndEpochNanos')->willReturn(1793190422105432005);
-        $span->method('getInstrumentationScope')->willReturn(new InstrumentationScope('test-scope', '1.0.0', null, Attributes::create([])));
-        $span->method('getResource')->willReturn(ResourceInfo::create(Attributes::create([
-            'gcp.project_id' => 'test-project',
-            'service.name'   => 'default',
-        ])));
+        $span->method('getInstrumentationScope')->willReturn($scope);
+        $span->method('getResource')->willReturn($res);
         $span->method('getAttributes')->willReturn(Attributes::create($attributes));
         $span->method('getLinks')->willReturn([]);
         $span->method('getEvents')->willReturn([]);

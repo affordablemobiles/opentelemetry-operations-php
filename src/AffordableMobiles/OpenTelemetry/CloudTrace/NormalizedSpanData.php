@@ -8,18 +8,26 @@ use OpenTelemetry\API\Trace\SpanContextInterface;
 use OpenTelemetry\SDK\Common\Attribute\AttributesInterface;
 use OpenTelemetry\SDK\Common\Instrumentation\InstrumentationScopeInterface;
 use OpenTelemetry\SDK\Resource\ResourceInfo;
+use OpenTelemetry\SDK\Trace\EventInterface;
+use OpenTelemetry\SDK\Trace\LinkInterface;
 use OpenTelemetry\SDK\Trace\SpanDataInterface;
 use OpenTelemetry\SDK\Trace\StatusDataInterface;
 
 /**
- * Immutable decorator over SpanDataInterface supplying normalized OTel attributes and ResourceInfo.
+ * Immutable decorator over SpanDataInterface supplying normalized OTel attributes, events, links, and ResourceInfo.
  */
 final class NormalizedSpanData implements SpanDataInterface
 {
+    /**
+     * @param null|list<EventInterface> $events
+     * @param null|list<LinkInterface>  $links
+     */
     public function __construct(
         private readonly SpanDataInterface $delegate,
         private readonly AttributesInterface $attributes,
         private readonly ResourceInfo $resource,
+        private readonly ?array $events = null,
+        private readonly ?array $links = null,
     ) {}
 
     public function getName(): string
@@ -89,12 +97,12 @@ final class NormalizedSpanData implements SpanDataInterface
 
     public function getLinks(): array
     {
-        return $this->delegate->getLinks();
+        return $this->links ?? $this->delegate->getLinks();
     }
 
     public function getEvents(): array
     {
-        return $this->delegate->getEvents();
+        return $this->events ?? $this->delegate->getEvents();
     }
 
     public function getStatus(): StatusDataInterface
