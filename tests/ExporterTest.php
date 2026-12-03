@@ -11,8 +11,8 @@ use Google\Auth\FetchAuthTokenInterface;
 use Nyholm\Psr7\Response;
 use OpenTelemetry\API\Trace\SpanContext;
 use OpenTelemetry\API\Trace\SpanKind;
-use OpenTelemetry\Proto\Collector\Trace\V1\ExportTracePartialSuccess;
-use OpenTelemetry\Proto\Collector\Trace\V1\ExportTraceServiceResponse;
+use Opentelemetry\Proto\Collector\Trace\V1\ExportTracePartialSuccess;
+use Opentelemetry\Proto\Collector\Trace\V1\ExportTraceServiceResponse;
 use OpenTelemetry\SDK\Common\Attribute\Attributes;
 use OpenTelemetry\SDK\Common\Export\TransportInterface;
 use OpenTelemetry\SDK\Common\Future\CompletedFuture;
@@ -153,7 +153,7 @@ final class ExporterTest extends TestCase
         );
 
         $ref    = new \ReflectionMethod(AuthenticatedOtlpTransport::class, 'recordHttpError');
-        $psrReq = (new \Nyholm\Psr7\Factory\Psr17Factory())->createRequest('POST', 'https://telemetry.googleapis.com/v1/traces');
+        $psrReq = (new \Nyholm\Psr7\\Factory\Psr17Factory())->createRequest('POST', 'https://telemetry.googleapis.com/v1/traces');
         $psrRes = new Response(403, [], '{"error":{"code":403,"message":"Permission telemetry.traces.write denied on resource projects/test"}}');
 
         $ref->invoke($transport, 403, $psrRes, $psrReq);

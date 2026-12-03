@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AffordableMobiles\OpenTelemetry\CloudTrace;
 
+use OpenTelemetry\API\LoggerHolder;
 use OpenTelemetry\Contrib\Otlp\SpanExporter as OtlpSpanExporter;
 use OpenTelemetry\SDK\Common\Attribute\AttributesInterface;
 use OpenTelemetry\SDK\Common\Future\CancellationInterface;
@@ -34,6 +35,8 @@ class Exporter implements SpanExporterInterface
     private array $batch = [];
 
     private ?SpanExporterInterface $delegateExporter = null;
+
+    private ?AbstractLogger $partialSuccessLogger = null;
 
     private readonly ?AuthenticatedOtlpTransport $transport;
 
@@ -99,20 +102,32 @@ class Exporter implements SpanExporterInterface
             $exporter        = $this->resolveDelegateExporter();
             $allSucceeded    = true;
 
-            foreach ($chunks as $chunk) {
-                $ok = (bool) $exporter->export($chunk, $cancellation)->await();
+            $hadGlobalLogger = LoggerHolder::isSet();
+            $previousLogger  = $hadGlobalLogger ? LoggerHolder::get() : null;
+            LoggerHolder::set($this->getPartialSuccessLogger());
 
-                if (!$ok) {
-                    $allSucceeded = false;
-                    $lastError    = $this->transport?->getLastError();
-                    $detail       = null !== $lastError
-                        ? (string) $lastError
-                        : 'OTLP SpanExporter returned false without throwing an exception.';
+            try {
+                foreach ($chunks as $chunk) {
+                    $ok = (bool) $exporter->export($chunk, $cancellation)->await();
 
-                    $this->reportWarning(
-                        \sprintf('CloudTrace Exporter failed to flush spans: %s', $detail),
-                        $lastError,
-                    );
+                    if (!$ok) {
+                        $allSucceeded = false;
+                        $lastError    = $this->transport?->getLastError();
+                        $detail       = null !== $lastError
+                            ? (string) $lastError
+                            : 'OTLP SpanExporter returned false without throwing an exception.';
+
+                        $this->reportWarning(
+                            \sprintf('CloudTrace Exporter failed to flush spans: %s', $detail),
+                            $lastError,
+                        );
+                    }
+                }
+            } finally {
+                if ($hadGlobalLogger && null !== $previousLogger) {
+                    LoggerHolder::set($previousLogger);
+                } else {
+                    LoggerHolder::unset();
                 }
             }
 
@@ -200,7 +215,7 @@ class Exporter implements SpanExporterInterface
             $addedScopeBytes = 0;
             if (!isset($seenScopes[$scopeId])) {
                 $scopeAttrs      = $scope->getAttributes();
-                $addedScopeAttrs = $scopeAttrs->count();
+                $addedScopeAttrs = $scope->getAttributes()->count();
                 $addedScopeBytes = self::estimateAttributesBytes($scopeAttrs);
             }
 
@@ -285,6 +300,44 @@ class Exporter implements SpanExporterInterface
         return $bytes;
     }
 
+    private function getPartialSuccessLogger(): AbstractLogger
+    {
+        if (null !== $this->partialSuccessLogger) {
+            return $this->partialSuccessLogger;
+        }
+
+        $this->partialSuccessLogger = new class(function (string $message, ?\Throwable $exception): void {
+            $this->reportWarning($message, $exception);
+        }) extends AbstractLogger {
+            public function __construct(private readonly \Closure $onWarning) {}
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                if (LogLevel::WARNING !== (string) $level) {
+                    return;
+                }
+
+                $parts = [(string) $message];
+                foreach ($context as $k => $v) {
+                    if (\is_scalar($v)) {
+                        $parts[] = \sprintf('%s=%s', (string) $k, (string) $v);
+                    }
+                }
+
+                $exception = ($context['exception'] ?? null) instanceof \Throwable
+                    ? $context['exception']
+                    : null;
+
+                ($this->onWarning)(
+                    \sprintf('CloudTrace Exporter warning: %s', implode(', ', $parts)),
+                    $exception,
+                );
+            }
+        };
+
+        return $this->partialSuccessLogger;
+    }
+
     private function resolveDelegateExporter(): SpanExporterInterface
     {
         if (null !== $this->delegateExporter) {
@@ -298,40 +351,9 @@ class Exporter implements SpanExporterInterface
         $reflection = new \ReflectionClass(OtlpSpanExporter::class);
         $paramCount = $reflection->getConstructor()?->getNumberOfParameters() ?? 1;
 
-        if ($paramCount >= 2) {
-            $partialSuccessLogger = new class(function (string $message, ?\Throwable $exception): void {
-                $this->reportWarning($message, $exception);
-            }) extends AbstractLogger {
-                public function __construct(private readonly \Closure $onWarning) {}
-
-                public function log($level, string|\Stringable $message, array $context = []): void
-                {
-                    if (LogLevel::WARNING !== (string) $level) {
-                        return;
-                    }
-
-                    $parts = [(string) $message];
-                    foreach ($context as $k => $v) {
-                        if (\is_scalar($v)) {
-                            $parts[] = \sprintf('%s=%s', (string) $k, (string) $v);
-                        }
-                    }
-
-                    $exception = ($context['exception'] ?? null) instanceof \Throwable
-                        ? $context['exception']
-                        : null;
-
-                    ($this->onWarning)(
-                        \sprintf('CloudTrace Exporter warning: %s', implode(', ', $parts)),
-                        $exception,
-                    );
-                }
-            };
-
-            $this->delegateExporter = new OtlpSpanExporter($this->transport, $partialSuccessLogger);
-        } else {
-            $this->delegateExporter = new OtlpSpanExporter($this->transport);
-        }
+        $this->delegateExporter = $paramCount >= 2
+            ? new OtlpSpanExporter($this->transport, $this->getPartialSuccessLogger())
+            : new OtlpSpanExporter($this->transport);
 
         return $this->delegateExporter;
     }
